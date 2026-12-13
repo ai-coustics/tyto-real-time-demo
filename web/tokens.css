@@ -1,0 +1,103 @@
+/* Tyto real-time demo: design tokens, taken from the Tyto 1.2 end-to-end film.
+   Sizes are px on a 1920 x 1080 stage (see README, "How does it fit a screen?").
+   Colour names follow the ai-coustics palette (examples/web/ds/colors.css). */
+
+@font-face {
+  font-family: 'Milling';
+  src: url('fonts/Milling-Duplex1mm.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: block;
+}
+@font-face {
+  font-family: 'Departure Mono';
+  src: url('fonts/DepartureMono-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-display: block;
+}
+
+:root {
+  /* Surfaces, darkest to lightest */
+  --ground: #030303;          /* the page */
+  --panel-deep: #0C0B0E;      /* plates behind beats and stamps */
+  --panel: #121114;           /* cards, call rows, pills */
+  --panel-raised: #141216;    /* decision cards, the call detail */
+  --panel-alert: #141113;     /* a card that carries bad news (complaint, failure) */
+
+  /* Ink. ink-2 and ink-3 are mixes of ink into ground, so they work on any dark surface */
+  --ink: #F9F9F9;
+  --ink-2: color-mix(in srgb, var(--ink) 62%, var(--ground));   /* labels, secondary text */
+  --ink-3: color-mix(in srgb, var(--ink) 34%, var(--ground));   /* muted, unlit words, indexes */
+  --hair: color-mix(in srgb, var(--ink) 16%, transparent);      /* borders, dividers, empty tracks */
+  --track: rgba(255, 255, 255, .07);                              /* empty part of a meter */
+
+  /* Brand accent: lavender (brand lavender-muted) and its deep partner (brand lavender) */
+  --main: #CAB7D2;
+  --accent: #B77DB8;
+  --lavline: color-mix(in srgb, var(--main) 30%, transparent);   /* lavender hairline */
+  --wash: color-mix(in srgb, var(--accent) 26%, transparent);    /* corner glow */
+
+  /* Risk bands: Tyto's traffic light. Text on a tinted chip uses the tone at full strength */
+  --good: #00BFA6;      /* brand teal  */
+  --warn: #F4B942;      /* brand amber */
+  --bad:  #E28C7C;      /* brand clay  */
+  --good-soft: #43D6C0;
+  --bad-soft: #EAA597;
+  --chip-alpha: 18%;    /* chip background = tone at this alpha */
+
+  /* Light end card (the CTA) */
+  --day-ground: #F2F0F4;
+  --day-ink: #111111;
+  --day-ink-3: #B9B4BD;
+
+  /* Type. Milling for every word; Departure Mono (pixel) only for scores and counts */
+  --font-words: 'Milling', system-ui, sans-serif;
+  --font-numbers: 'Departure Mono', ui-monospace, monospace;
+
+  --t-hero-num: 150px;    /* the risk score */
+  --t-big-num: 110px;     /* risk in the call detail; 200px for a single count on its own */
+  --t-stamp: 80px;        /* event stamp: False barge-in, Barge-in ignored */
+  --t-h1: 68px;           /* scene headline */
+  --t-say: 56px;          /* the line being said right now */
+  --t-dim: 52px;          /* the dimension that matters, and its value */
+  --t-caption: 48px;      /* caption bar */
+  --t-card-title: 44px;   /* decision card title */
+  --t-row: 32px;          /* list rows, pills */
+  --t-label: 22px;        /* eyebrows and "who" labels: uppercase, tracked */
+  --t-small: 20px;        /* chips, card kickers */
+
+  --track-label: .16em;   /* letter-spacing for uppercase labels */
+  --track-chip: .08em;
+  --track-tight: -0.01em; /* big words */
+  --track-headline: -0.02em;
+
+  --w-regular: 400;
+  --w-medium: 500;        /* default for words on screen */
+  --w-strong: 600;
+
+  /* Layout on the 1920 x 1080 stage */
+  --margin-x: 100px;      /* left edge of the call column */
+  --col-left: 1340px;     /* call column width */
+  --col-right: 340px;     /* decision column width, 52px from the right edge */
+  --gap-section: 70px;
+
+  /* Shape */
+  --r-chip: 999px;
+  --r-card: 20px;
+  --r-row: 18px;
+  --r-panel: 24px;
+  --r-bar: 7px;
+  --bar-h: 14px;          /* dimension bar; risk rows use 12px, mini meters 5px */
+
+  --shadow-card: 0 30px 90px rgba(0, 0, 0, .55);
+  --shadow-panel: 0 40px 120px rgba(0, 0, 0, .7);
+  --glow-risk: radial-gradient(closest-side, rgba(183, 125, 184, .26), transparent);
+
+  /* Motion. Everything eases out; only wipes ease in and out */
+  --ease-out: cubic-bezier(.33, 1, .68, 1);        /* easeOutCubic */
+  --ease-in-out: cubic-bezier(.65, 0, .35, 1);     /* easeInOutCubic */
+  --d-quick: 300ms;       /* number swaps, chips */
+  --d-enter: 450ms;       /* cards and rows coming in (rise 16 to 24px) */
+  --d-meter: 600ms;       /* bars and the slider moving to a new value */
+  --d-wipe: 450ms;        /* full-screen wipe between views */
+  --d-stagger: 300ms;     /* between list rows coming in */
+}

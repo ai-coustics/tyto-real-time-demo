@@ -1,0 +1,307 @@
+/* Tyto real-time demo: what the app adds around the film's components.
+   tokens.css and components.css are the design handoff, unchanged; everything
+   the app needs on top (controls, settings, the phone layout) is here. */
+
+:root { --font-words: 'Milling', 'Hanken Grotesk', system-ui, sans-serif }
+html, body { margin: 0; height: 100%; background: var(--ground); overflow: hidden }
+[hidden] { display: none !important }
+/* The stage keeps the film's 1080 px rhythm but takes the window's shape: app.js sets
+   --stage-w / --stage-h so a wider or taller window is filled, not letterboxed. */
+.fit { position: absolute; left: 0; top: 0; width: var(--stage-w, 1920px); height: var(--stage-h, 1080px); transform-origin: 0 0 }
+.ty-stage { width: var(--stage-w, 1920px); height: var(--stage-h, 1080px) }
+.ty-say { bottom: auto; top: 490px; transform: translateY(-100%) }
+.ty-calls-head, .ty-list, .ty-detail { left: calc((var(--stage-w, 1920px) - 1500px) / 2) }
+.app-slot { display: contents }
+
+/* ---------- The decision column: the newest decision, then the modes still in force ---------- */
+.ty-side { align-items: stretch; gap: 54px; top: 120px }
+.app-hero { display: flex; flex-direction: column; gap: 18px; padding-left: 26px; border-left: 3px solid var(--tone, var(--main));
+  transition: border-color var(--d-quick) var(--ease-out) }
+.app-hero .ty-decision-t { font-size: 40px; text-wrap: balance }
+.app-hero .ty-decision-s { font-size: 21px; min-height: 60px }
+.app-hero.in .ty-decision-t, .app-hero.in .ty-decision-s { animation: app-in var(--d-enter) var(--ease-out) both }
+.app-hero.in .ty-decision-s { animation-delay: 90ms }
+@keyframes app-in { from { opacity: 0; transform: translateY(-12px) } to { opacity: 1; transform: none } }
+.app-force { display: flex; flex-direction: column; gap: 16px; padding-left: 29px }
+.app-force ul, .app-trail ol { list-style: none; margin: 0; padding: 0 }
+.app-force ul { display: flex; flex-direction: column; gap: 12px }
+.app-force li { display: flex; align-items: baseline; gap: 12px; font-size: 22px; line-height: 1.25; color: var(--ink-2); animation: app-in var(--d-enter) var(--ease-out) both }
+.app-force li::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--main); transform: translateY(-2px) }
+
+/* ---------- Turn-taking strip, under the spoken line ---------- */
+.app-turns { position: absolute; left: var(--margin-x); width: var(--col-left); top: 516px; display: flex; flex-direction: column; gap: 10px }
+.app-turns-h { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; white-space: nowrap }
+.app-turns-rule { font-size: 20px; color: var(--ink-3); transition: color var(--d-quick) var(--ease-out) }
+.app-turns-rule.on { color: var(--main) }
+.app-turns-b { display: grid; grid-template-columns: 112px 1fr }
+.app-turns-who { position: relative; height: 92px; font-size: 18px; line-height: 1; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-2) }
+.app-turns-who span { position: absolute; left: 0; top: 22px }
+.app-turns-who .ag { top: 72px; color: var(--main) }
+.app-turns-who .vd { display: none; font-size: 9px; letter-spacing: .08em; color: var(--ink-3) }
+.dev .app-turns-who, .dev .app-turns-lanes { height: 116px }
+.dev .app-turns-who .ag { top: 96px }
+.dev .app-turns-who .vd { display: block; top: 44px }
+.dev .app-turns-who .vd + .vd { top: 54px }
+.dev .ty-reading { top: 700px }
+.app-turns .vad { fill: var(--ink-3) }
+.app-turns .vad.vf { fill: var(--good) }
+.app-turns .vad.ms { fill: var(--ink-2) }
+.app-turns-lanes { height: 92px; overflow: hidden; -webkit-mask-image: linear-gradient(to right, transparent, #000 10%); mask-image: linear-gradient(to right, transparent, #000 10%) }
+.app-turns svg { display: block; width: 100%; height: 100% }
+.app-turns .lane { stroke: var(--hair); stroke-width: 1 }
+.app-turns .you { fill: var(--ink) }
+.app-turns .held { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 4 3 }
+.app-turns .agent { fill: var(--main) }
+.app-turns .shield { stroke: var(--ink); stroke-width: 1.5 }
+.app-turns .cut { fill: var(--bad) }
+.app-turns .wait { stroke: var(--ink-2); stroke-width: 2.5; stroke-dasharray: .1 7; stroke-linecap: round }
+.app-turns text { font-size: 16px; fill: var(--ink-2); letter-spacing: .02em }
+.app-turns text.bad { fill: var(--bad) }
+.app-turns text.main { fill: var(--main) }
+.ty-reading { top: 676px }
+/* The supporting metric is there only while the risk is over the threshold. Alone, the score
+   sits in the centre of the row; it slides back to the left as the metric comes in. */
+.ty-reading { --mid: calc(var(--col-left) / 2); --slide: 900ms }
+.ty-risk { position: relative; left: 0; width: max-content; justify-self: start; transform: translateX(0);
+  transition: left var(--slide) var(--ease-in-out), transform var(--slide) var(--ease-in-out) }
+.ty-reading.solo .ty-risk { left: var(--mid); transform: translateX(-50%); transition-delay: .25s }
+.ty-reading::before { transition: transform var(--slide) var(--ease-in-out) }
+.ty-reading.solo::before { transform: translateX(calc(var(--mid) - 230px)); transition-delay: .25s }
+.ty-dim { transition: opacity .5s var(--ease-out) .45s, visibility 0s .45s }
+.ty-dim.off { opacity: 0; visibility: hidden; transition: opacity .3s var(--ease-out), visibility 0s .3s }
+
+/* ---------- Controls, top right: the same row and the same label type as the call status ---------- */
+.app-bar { position: absolute; right: 52px; top: 52px; z-index: 60; height: 28px; display: flex; align-items: center; gap: 38px }
+.app-bar button { font: inherit; font-size: 18px; line-height: 1; letter-spacing: .12em; text-transform: uppercase; white-space: nowrap;
+  color: var(--ink-3); background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 0 7px; cursor: pointer;
+  transition: color var(--d-quick) var(--ease-out), border-color var(--d-quick) var(--ease-out) }
+.app-bar button:hover { color: var(--ink) }
+.app-bar button.on { color: var(--ink); border-color: var(--main) }
+.app-bar .app-danger, .app-bar .app-danger:hover { color: var(--bad) }
+.app-bar button:disabled { opacity: .5; cursor: default }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--main); outline-offset: 4px }
+
+/* ---------- Settings: a panel of the stage, under the controls ---------- */
+.app-drawer { position: absolute; right: 52px; top: 108px; z-index: 60; width: 440px; padding: 34px 36px 38px; border-radius: var(--r-panel);
+  background: var(--panel-raised); border: 1px solid var(--lavline); box-shadow: var(--shadow-panel);
+  display: flex; flex-direction: column; gap: 32px; font-size: 24px; line-height: 1.3 }
+.app-drawer-h { font-size: var(--t-label); letter-spacing: var(--track-label); text-transform: uppercase; color: var(--main) }
+.app-field { display: flex; flex-direction: column; gap: 16px }
+.app-field-l b { font: 400 24px var(--font-numbers); color: var(--main); margin-left: 10px }
+.app-field-s { display: block; font-size: 18px; line-height: 1.4; color: var(--ink-3); margin-top: 6px }
+.app-field input[type=range] { width: 100%; height: 24px; margin: 0; accent-color: var(--main) }
+.app-check { display: flex; gap: 16px; align-items: flex-start; cursor: pointer }
+.app-check input { flex: none; width: 24px; height: 24px; margin: 3px 0 0; accent-color: var(--main) }
+
+/* ---------- Developer panel (press D): the same drawer, denser ---------- */
+.app-dev { width: 420px; gap: 16px; padding: 24px 28px 22px; font-size: 19px; max-height: calc(var(--stage-h, 1080px) - 128px); overflow-y: auto }
+.app-dev .app-drawer-h { display: flex; justify-content: space-between }
+.app-dev .app-drawer-h span { color: var(--ink-3); letter-spacing: .04em; text-transform: none }
+.app-dev [hidden] { display: none !important }
+.app-dev-tabs { display: flex; gap: 22px; margin-top: -4px }
+.app-dev-tabs button { padding: 0 0 5px; font: inherit; font-size: 15px; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--ink-3); background: none; border: 0; border-bottom: 1px solid transparent; cursor: pointer }
+.app-dev-tabs button.on { color: var(--ink); border-bottom-color: var(--ink) }
+.app-meter { display: flex; flex-direction: column; gap: 6px }
+.app-meter > span { display: flex; align-items: baseline }
+.app-meter b { margin-left: auto; font: 400 20px var(--font-numbers); color: var(--ink-3) }
+.app-meter.on b { color: var(--main) }
+.app-meter > div { position: relative; height: 6px; border-radius: 3px; background: var(--hair) }
+.app-meter i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 3px; background: var(--ink-2) }
+#vad-vf i { background: var(--good) }
+.app-meter u { position: absolute; top: -4px; bottom: -4px; left: var(--thr, 70%); width: 2px; background: var(--main) }
+.app-dev-stack { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; font-size: 15px; line-height: 1.3 }
+.app-dev-stack dt { color: var(--ink-3) }
+.app-dev-stack dd { margin: 0; color: var(--ink-2) }
+.app-dev-knobs { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--hair) }
+.app-knob { display: flex; flex-direction: column; gap: 6px }
+.app-knob > span { display: flex; align-items: baseline; gap: 10px; white-space: nowrap }
+.app-knob b { margin-left: auto; font: 400 20px var(--font-numbers); color: var(--main) }
+.app-knob i, .app-check i { font-style: normal; font-size: 14px; letter-spacing: .1em; text-transform: uppercase; color: var(--good) }
+.app-check i { margin-left: 10px }
+.app-knob input { width: 100%; height: 20px; margin: 0; accent-color: var(--main) }
+.app-knob select { width: 100%; padding: 7px 10px; font: inherit; font-size: 17px; color: var(--ink); background: transparent; border: 1px solid var(--hair); border-radius: 8px; accent-color: var(--main) }
+.app-knob select option { color: #000 }
+.app-dev input:disabled, .app-dev select:disabled { opacity: .35 }
+.app-dev .app-check input { width: 20px; height: 20px; margin-top: 3px }
+.app-dev .app-field-s { font-size: 14px; margin-top: 2px }
+.app-dev-lat { display: flex; flex-direction: column; gap: 6px; padding-top: 14px; border-top: 1px solid var(--hair) }
+.app-dev-k { font-size: 16px; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--main) }
+.app-dev-lat table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 16px }
+.app-dev-lat th { text-align: left; font-weight: 400; color: var(--ink-3); padding: 0 0 4px }
+.app-dev-lat td { padding: 2px 0; font-family: var(--font-numbers); color: var(--ink) }
+.app-dev-lat tr.avg td { color: var(--main); border-top: 1px solid var(--hair); padding-top: 5px }
+.app-dev-lat td[colspan] { font-family: inherit; color: var(--ink-3) }
+.app-dev-lat td.name { font-family: inherit; color: var(--ink-2); width: 40% }
+#dev-models:empty { display: none }
+#dev-models tr.on td { color: var(--main) }
+#dev-models { margin-top: 6px }
+#dev-models th:first-child { width: 40% }
+
+/* ---------- Start of a call, under the headline ---------- */
+.ty-head.gone { opacity: 0; pointer-events: none }
+.app-cta { display: flex; align-items: center; gap: 34px; margin-top: 34px }
+.app-start { font: var(--w-medium) 34px/1 var(--font-words); letter-spacing: var(--track-tight); color: var(--ground); background: var(--main);
+  border: 0; border-radius: var(--r-chip); padding: 24px 46px; cursor: pointer;
+  box-shadow: 0 0 0 0 rgba(202, 183, 210, .3); transition: box-shadow var(--d-quick) var(--ease-out), background var(--d-quick) var(--ease-out) }
+.app-start:hover { background: var(--ink); box-shadow: 0 0 0 10px rgba(202, 183, 210, .22) }
+.app-start:disabled { background: var(--ink-3); cursor: default; box-shadow: none }
+.app-link { font: var(--w-medium) 26px/1 var(--font-words); color: var(--ink-2); background: none; border: 0; padding: 8px 0; cursor: pointer;
+  border-bottom: 1px solid var(--hair) }
+.app-link:hover { color: var(--ink); border-color: var(--lavline) }
+.app-note { font-size: 26px; color: var(--bad); min-height: 32px }
+
+/* ---------- The opened call: recording controls ---------- */
+.app-wave-h { display: flex; align-items: center; gap: 28px }
+.app-play { font: var(--w-medium) 20px/1 var(--font-words); letter-spacing: var(--track-chip); text-transform: uppercase; color: var(--main);
+  background: color-mix(in srgb, var(--main) var(--chip-alpha), transparent); border: 0; border-radius: var(--r-chip); padding: 10px 20px; cursor: pointer }
+.app-play:hover { color: var(--ink) }
+.ty-wave { cursor: pointer }
+.app-empty { font-size: var(--t-row); color: var(--ink-3); padding: 28px 0 }
+/* an opened call takes the view: the list steps aside, "All calls" brings it back */
+.ty-calls-head, .ty-list { transition: opacity var(--d-quick) var(--ease-out) }
+#v-after.open .ty-calls-head, #v-after.open .ty-list { opacity: 0; pointer-events: none }
+.app-back { position: absolute; left: calc((var(--stage-w, 1920px) - 1500px) / 2); top: 52px; height: 28px; display: none; align-items: center; gap: 12px;
+  font: inherit; font-size: 18px; line-height: 1; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-2); background: none; border: 0; padding: 0; cursor: pointer }
+.app-back::before { content: "\2190"; font-size: 22px; letter-spacing: 0; transform: translateY(-1px) }
+.app-back:hover { color: var(--ink) }
+#v-after.open .app-back { display: flex }
+.app-back.app-again { left: calc((var(--stage-w, 1920px) - 1500px) / 2 + 210px); color: var(--main) }
+.app-back.app-again::before { content: none }
+.ty-detail { top: 108px }
+.ty-detail-t { padding-right: 0 }
+.ty-wave .skip { stroke: var(--ink-3); stroke-width: 3; stroke-dasharray: .1 9; stroke-linecap: round; vector-effect: non-scaling-stroke }
+.app-skip { margin-left: auto; font-size: 18px; color: var(--ink-3) }
+.ty-wave circle { transition: r var(--d-quick) var(--ease-out) }
+.ty-wave circle.hot { r: 11px; fill: var(--ink) !important }
+.app-after { display: grid; grid-template-columns: 1fr 380px; gap: 56px; padding-top: 26px; border-top: 1px solid var(--hair) }
+.app-trail, .app-route { display: flex; flex-direction: column; gap: 14px; font-size: 21px; line-height: 1.35; color: var(--ink-2) }
+/* every decision, in order, down two columns, three on a call with many; rows keep their height and a very long call scrolls inside the list */
+.app-trail ol { flex: none; display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows, 1), 1.35em); grid-auto-flow: column; gap: 6px 40px;
+  max-height: 296px; overflow-y: auto }
+.app-trail ol.many { font-size: 17px; gap: 5px 28px }
+.app-trail ol.many li { gap: 12px }
+.app-trail ol.many li b { font-size: 15px }
+.app-trail li { flex: none; min-height: 1.35em; display: flex; align-items: baseline; gap: 16px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.app-trail li b { flex: none; font: 400 18px var(--font-numbers); color: var(--main) }
+.app-trail li.seek { cursor: pointer }
+.app-trail li.seek:hover { color: var(--main) }
+
+@media (prefers-reduced-motion: reduce) {
+  .ty-stamp.hit.shake { animation: ty-slam 2.1s var(--ease-out) both }
+  .ty-line.glitch .ty-words { animation: none; text-shadow: -3px 0 rgba(226, 140, 124, .85) }
+  .ty-live i { animation: none }
+  .app-hero.in .ty-decision-t, .app-hero.in .ty-decision-s, .app-force li { animation: none }
+}
+
+/* ---------- Phones (portrait): one column, same tokens at about 45% ---------- */
+@media (max-aspect-ratio: 4/5) {
+  :root {
+    --t-hero-num: 72px; --t-big-num: 56px; --t-stamp: 36px; --t-h1: 31px; --t-say: 26px; --t-dim: 24px;
+    --t-caption: 20px; --t-card-title: 22px; --t-row: 16px; --t-label: 11px; --t-small: 11px;
+    --margin-x: 20px; --gap-section: 22px; --bar-h: 8px;
+  }
+  html, body { overflow: auto; height: auto; min-height: 100% }
+  .fit { position: static; width: auto; height: auto; transform: none !important }
+  .ty-stage { width: 100%; height: auto; min-height: 100dvh; overflow: hidden }
+  .ty-view { position: relative; inset: auto; min-height: 100dvh; display: flex; flex-direction: column; gap: 22px;
+    padding: 62px 20px 40px }
+  .ty-desk-wash, .ty-desk-edge { position: fixed }
+
+  /* the page scrolls under the controls, so they carry their own ground */
+  .app-bar { position: fixed; left: 0; right: 0; top: 0; height: auto; padding: 14px 20px 16px; gap: 18px; justify-content: flex-end;
+    background: linear-gradient(to bottom, var(--ground) 70%, transparent) }
+  .app-bar button { font-size: 11px; letter-spacing: .1em; border-bottom-width: 1px; padding: 6px 0 5px }
+  .app-drawer { position: fixed; right: 12px; top: 48px; width: 300px; max-width: calc(100vw - 24px); padding: 18px 18px 20px; border-radius: 16px;
+    gap: 18px; font-size: 14px }
+  .app-drawer-h { font-size: 11px }
+  .app-dev { width: 320px; max-height: calc(100dvh - 60px); gap: 14px; padding: 16px 16px 18px; font-size: 13px }
+  .app-dev-stack, .app-dev-lat table, .app-dev-k { font-size: 11px }
+  .app-knob b, .app-meter b { font-size: 13px }
+  .app-dev-tabs button { font-size: 11px }
+  .app-knob select { font-size: 13px; padding: 5px 8px }
+  .app-knob i, .app-check i { font-size: 10px }
+  .app-dev .app-field-s { font-size: 11px }
+  .app-dev-knobs, .app-dev-lat { padding-top: 12px; gap: 10px }
+  .app-field { gap: 8px }
+  .app-field-l b { font-size: 14px; margin-left: 4px }
+  .app-field-s { font-size: 12px; margin-top: 2px }
+  .app-field input[type=range] { height: auto }
+  .app-check { gap: 10px }
+  .app-check input { width: auto; height: auto }
+  .app-wide { display: none }   /* Live / After: the full labels do not fit a phone */
+
+  /* order: status, stamp or headline, spoken line, decision, reading */
+  .ty-top { position: static; gap: 12px; order: 0 }
+  .ty-live i { width: 8px; height: 8px }
+  .ty-time { font-size: 12px }
+  .ty-model { display: none }
+  .app-slot { display: grid; order: 1; min-height: 118px; align-items: start }
+  .ty-head, .ty-stamp { position: static; grid-area: 1 / 1; gap: 8px }
+  .ty-head.gone { display: none }
+  .ty-stamp span { font-size: 11px }
+  .app-cta { flex-wrap: wrap; gap: 14px 20px; margin-top: 16px }
+  .app-start { font-size: 18px; padding: 14px 26px }
+  .app-link { font-size: 14px; padding: 4px 0 }
+  .app-note { font-size: 14px; min-height: 18px }
+  .ty-say { position: static; transform: none; width: auto; order: 2; gap: 8px; min-height: 96px; justify-content: flex-end }
+  .ty-line .ty-tag { margin-left: 8px }
+  .ty-tag { font-size: 10px; padding: 4px 9px }
+  .ty-reading { position: static; width: auto; order: 4; padding-top: 18px; grid-template-columns: 1fr; gap: 18px }
+  .ty-reading::before { left: -40px; top: -20px; width: 280px; height: 180px }
+  .ty-risk { gap: 4px }
+  .ty-risk-b { font-size: 12px }
+  .ty-dim { gap: 10px; padding-top: 0 }
+  .ty-dim.off { display: none }
+  .ty-reading { --mid: 50% }
+  .ty-reading.solo::before { transform: translateX(calc(50vw - 140px)) }
+  .ty-dim-h { margin-top: 6px }
+  .ty-side { position: static; width: auto; order: 3; gap: 18px; padding-top: 18px; border-top: 1px solid var(--hair) }
+  .app-hero { gap: 8px; padding-left: 14px; border-left-width: 2px }
+  .app-hero .ty-decision-t { font-size: 24px }
+  .app-hero .ty-decision-s { font-size: 14px; min-height: 40px }
+  .app-force { gap: 8px; padding-left: 16px }
+  .app-turns { position: static; width: auto; order: 2; gap: 6px }
+  .app-turns-h { flex-wrap: wrap; gap: 2px 12px }
+  .app-turns-rule { font-size: 11px }
+  .app-turns-b { grid-template-columns: 54px 1fr }
+  .app-turns-who { height: 60px; font-size: 10px }
+  .app-turns-who span { top: 12px }
+  .app-turns-who .ag { top: 42px }
+  .dev .app-turns-who, .dev .app-turns-lanes { height: 78px }
+  .dev .app-turns-who .ag { top: 60px }
+  .dev .app-turns-who .vd { font-size: 7px; top: 24px }
+  .dev .app-turns-who .vd + .vd { top: 31px }
+  .dev .ty-reading { top: auto }
+  .app-turns-lanes { height: 60px }
+  .app-turns text { font-size: 10px }
+  .app-force ul { gap: 6px }
+  .app-force li { font-size: 14px; gap: 9px }
+  .app-force li::before { width: 6px; height: 6px }
+  /* after the call */
+  .ty-calls-head { position: static; gap: 8px }
+  .ty-calls-h1 { font-size: 28px }
+  .ty-list { position: static; width: auto; gap: 8px }
+  .ty-row { grid-template-columns: 18px 1fr 52px; gap: 10px; height: 52px; padding: 0 14px; border-radius: 12px }
+  .ty-row-r { font-size: 18px }
+  .ty-row-bar, .ty-row-d { display: none }
+  /* an opened call is the page: it scrolls like the rest, nothing floats */
+  #v-after.open .ty-calls-head, #v-after.open .ty-list { display: none }
+  .app-back { position: static; height: auto; font-size: 11px; gap: 8px; align-self: flex-start; padding: 4px 0 }
+  .app-back::before { font-size: 14px }
+  .ty-detail { display: none; position: static; width: auto; padding: 18px 16px 20px; gap: 14px; border-radius: 16px }
+  .ty-detail.on { display: flex }
+  .ty-detail-t { gap: 10px; flex-wrap: wrap }
+  .ty-detail-n { font-size: 17px }
+  .ty-detail-r { flex-wrap: wrap; gap: 8px 10px }
+  .ty-detail-b { font-size: 22px }
+  .ty-detail-why { margin-left: 0; flex-basis: 100% }
+  .app-wave-h { gap: 12px; flex-wrap: wrap }
+  .app-play { font-size: 11px; padding: 7px 12px }
+  .app-skip { margin-left: 0; font-size: 11px; flex-basis: 100% }
+  .ty-wave { height: 90px }
+  .app-after { grid-template-columns: 1fr; gap: 16px; padding-top: 14px }
+  .app-trail, .app-route { font-size: 13px; gap: 8px }
+  .app-trail ol { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row; gap: 5px; max-height: none }
+  .app-trail li { gap: 10px }
+  .app-trail li b { font-size: 12px }
+}

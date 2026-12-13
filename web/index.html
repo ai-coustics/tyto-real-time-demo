@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#030303">
+<title>Tyto real-time demo</title>
+<!-- Hanken Grotesk stands in when the licensed Milling file is not in web/fonts -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/web/tokens.css">
+<link rel="stylesheet" href="/web/components.css">
+<link rel="stylesheet" href="/web/app.css">
+</head>
+<body>
+
+<div class="fit" id="fit">
+<div class="ty-stage" id="stage">
+
+  <!-- Live call -->
+  <section class="ty-view" id="v-live">
+    <div class="ty-desk-wash"></div><div class="ty-desk-edge"></div>
+    <div class="ty-top">
+      <span class="ty-live off" id="live"><i></i><span id="live-l">Not connected</span></span>
+      <span class="ty-time" id="clock">00:00</span>
+      <span class="ty-model" id="model"></span>
+    </div>
+    <div class="app-slot">
+      <div class="ty-head" id="head">
+        <span class="ty-eyebrow">Tyto 1.2 · real time</span>
+        <span class="ty-h1">Talk to the agent.<br>Tyto listens to your audio.</span>
+        <div class="app-cta">
+          <button class="app-start" id="b-call">Start call</button>
+          <button class="app-link" id="b-sample">or watch a sample call</button>
+        </div>
+        <span class="app-note" id="note"></span>
+      </div>
+      <div class="ty-stamp" id="stamp"><b></b><span></span></div>
+    </div>
+    <div class="ty-say" id="say" hidden>
+      <span class="ty-who" id="who"></span>
+      <span class="ty-line" id="line"><span class="ty-words" id="words"></span><span class="ty-tag" id="tag" hidden></span></span>
+    </div>
+    <div class="app-turns" id="turns" hidden>
+      <div class="app-turns-h"><span class="ty-k">Turn-taking</span><span class="app-turns-rule" id="turns-rule"></span></div>
+      <div class="app-turns-b">
+        <div class="app-turns-who"><span>You</span><span class="vd">VAD MS</span><span class="vd">VAD VF</span><span class="ag">Agent</span></div>
+        <div class="app-turns-lanes" id="turns-lanes"><svg id="turns-svg" aria-hidden="true"></svg></div>
+      </div>
+    </div>
+    <div class="ty-reading solo" id="reading">
+      <div class="ty-risk" id="risk">
+        <span class="ty-k">Tyto risk score</span>
+        <span class="ty-risk-n" id="risk-n">-.--</span>
+        <span class="ty-risk-b" id="risk-b">listening</span>
+      </div>
+      <div class="ty-dim off" id="dim">
+        <span class="ty-k">What Tyto hears</span>
+        <div class="ty-dim-h"><span class="ty-dim-l" id="dim-l"></span><span class="ty-dim-v" id="dim-v"></span></div>
+        <div class="ty-bar"><i id="dim-bar"></i></div>
+      </div>
+    </div>
+    <div class="ty-side">
+      <div class="app-hero" id="hero">
+        <span class="ty-k">Agent decision</span>
+        <span class="ty-decision-t" id="hero-t"></span>
+        <span class="ty-decision-s" id="hero-s"></span>
+      </div>
+      <div class="app-force" id="force" hidden>
+        <span class="ty-k">In force now</span>
+        <ul id="force-l"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- After the call -->
+  <section class="ty-view" id="v-after" hidden>
+    <div class="ty-desk-wash"></div><div class="ty-desk-edge"></div>
+    <div class="ty-calls-head">
+      <span class="ty-eyebrow">After the call · call analysis</span>
+      <span class="ty-calls-h1" id="calls-h1"></span>
+      <span class="ty-calls-sub" id="calls-sub"></span>
+    </div>
+    <div class="ty-list" id="list"></div>
+    <button class="app-back" id="detail-x">All calls</button>
+    <button class="app-back app-again" id="detail-new">Start a new call</button>
+    <div class="ty-detail" id="detail">
+      <div class="ty-detail-t"><span class="ty-detail-n" id="dt-n"></span><span class="ty-tag" id="dt-chip"></span></div>
+      <div class="ty-detail-r" id="dt-r"><span class="ty-detail-v" id="dt-v"></span><span class="ty-detail-b" id="dt-b"></span><span class="ty-detail-why" id="dt-why"></span></div>
+      <div class="app-wave-h">
+        <span class="ty-k">Risk over time</span>
+        <button class="app-play" id="dt-play" hidden>Play recording</button>
+        <span class="ty-time" id="dt-time"></span>
+        <span class="app-skip" id="dt-skip" hidden>Dotted: the agent was talking, so that second is not scored</span>
+      </div>
+      <svg class="ty-wave" id="dt-wave" viewBox="0 0 1412 170" preserveAspectRatio="none"></svg>
+      <div class="app-after">
+        <div class="app-trail"><span class="ty-k">What the agent did</span><ol id="dt-trail"></ol></div>
+        <div class="app-route"><span class="ty-k">Where this call goes</span><span id="dt-route"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="ty-wipe" id="wipe"></div>
+
+  <!-- App controls and settings: part of the stage, so they share its type, margins and scale -->
+  <nav class="app-bar" aria-label="Demo controls">
+    <button id="b-hangup" class="app-danger" hidden>Hang up</button>
+    <button id="b-live" class="on">Live<span class="app-wide"> call</span></button>
+    <button id="b-after">After<span class="app-wide"> the call</span></button>
+    <button id="b-settings" aria-expanded="false" aria-controls="drawer">Settings</button>
+  </nav>
+
+  <aside class="app-drawer" id="drawer" hidden>
+    <div class="app-drawer-h">Settings</div>
+    <label class="app-field">
+      <span class="app-field-l">Ask the caller at risk <b id="set-nudge-v">0.40</b></span>
+      <input type="range" id="set-nudge" min="0.30" max="0.50" step="0.01" value="0.40">
+      <span class="app-field-s">Lower asks sooner. Tyto's bands: good below 0.30, bad above 0.50.</span>
+    </label>
+    <label class="app-check">
+      <input type="checkbox" id="set-acts" checked>
+      <span>Tyto acts on the call<span class="app-field-s">Off: the plain agent. Tyto still scores, but changes nothing.</span></span>
+    </label>
+  </aside>
+
+  <!-- Developer panel: hidden, press D. Every turn-taking knob of the pipeline, live -->
+  <aside class="app-drawer app-dev" id="dev" hidden>
+    <div class="app-drawer-h">Developer<span>D to close</span></div>
+    <div class="app-dev-tabs" id="dev-tabs"><button data-pane="turns" class="on">Turns</button><button data-pane="vad">VAD</button><button data-pane="stack">Stack</button></div>
+    <div class="app-dev-knobs" data-pane="stack" hidden>
+      <label class="app-knob app-pick"><span>Agent, from the next call</span>
+        <select id="k-agent"><option value="cascade">Cascaded: Flux, LLM, Aura-2</option><option value="live">Speech to speech: gpt-live-1.1</option></select></label>
+      <dl class="app-dev-stack" id="dev-stack"></dl>
+    </div>
+    <div class="app-dev-knobs" data-pane="vad" hidden>
+      <div class="app-meter" id="vad-ms"><span>VAD Multi Speaker<b id="vad-ms-v">-.--</b></span><div><i id="vad-ms-bar"></i><u></u></div></div>
+      <div class="app-meter" id="vad-vf"><span>VAD Voice Focus<b id="vad-vf-v">-.--</b></span><div><i id="vad-vf-bar"></i><u></u></div></div>
+      <label class="app-knob"><span>Speech threshold<b id="k-vad_threshold-v"></b></span>
+        <input type="range" id="k-vad_threshold" min="0.1" max="0.95" step="0.05" value="0.7"></label>
+      <label class="app-knob"><span>Speech for, to start<b id="k-vad_start-v"></b></span>
+        <input type="range" id="k-vad_start" min="0.05" max="1" step="0.05" value="0.2"></label>
+      <label class="app-knob"><span>Quiet for, to stop<b id="k-vad_stop-v"></b></span>
+        <input type="range" id="k-vad_stop" min="0.1" max="1.5" step="0.05" value="0.3"></label>
+      <label class="app-knob app-pick"><span>Barge-in from</span><select id="k-barge_from"></select></label>
+      <label class="app-knob app-pick"><span>End of turn from</span><select id="k-end_from"></select></label>
+      <label class="app-knob"><span>Force turn end after quiet<i id="k-quiet_cap-by"></i><b id="k-quiet_cap-v"></b></span>
+        <input type="range" id="k-quiet_cap" min="0" max="4" step="0.25" value="1.5"></label>
+    </div>
+    <div class="app-dev-knobs" data-pane="turns">
+      <label class="app-knob app-pick"><span>LLM<i id="k-llm-by"></i></span>
+        <select id="k-llm"></select></label>
+      <label class="app-knob"><span>Words to barge in<i id="k-min_words-by"></i><b id="k-min_words-v"></b></span>
+        <input type="range" id="k-min_words" min="0" max="8" step="1" value="0"></label>
+      <label class="app-knob"><span>End of turn confidence<i id="k-eot_threshold-by"></i><b id="k-eot_threshold-v"></b></span>
+        <input type="range" id="k-eot_threshold" min="0.5" max="0.9" step="0.05" value="0.7"></label>
+      <label class="app-knob"><span>End of turn timeout<i id="k-eot_timeout_ms-by"></i><b id="k-eot_timeout_ms-v"></b></span>
+        <input type="range" id="k-eot_timeout_ms" min="500" max="10000" step="250" value="5000"></label>
+      <label class="app-knob"><span>Voice speed<i id="k-speed-by"></i><b id="k-speed-v"></b></span>
+        <input type="range" id="k-speed" min="0.7" max="1.5" step="0.05" value="1"></label>
+      <label class="app-check"><input type="checkbox" id="k-clean"><span>Clean the audio the agent hears<i id="k-clean-by"></i></span></label>
+      <label class="app-check"><input type="checkbox" id="k-acts" checked><span>Tyto moves these</span></label>
+    </div>
+    <div class="app-dev-lat">
+      <span class="app-dev-k">Reply latency, last turns</span>
+      <table id="dev-lat"></table>
+      <table id="dev-models"></table>
+      <span class="app-field-s" id="dev-note"></span>
+    </div>
+  </aside>
+</div>
+</div>
+
+<audio id="agent-audio" autoplay playsinline></audio>
+<audio id="player" preload="metadata"></audio>
+<script src="/web/app.js"></script>
+</body>
+</html>

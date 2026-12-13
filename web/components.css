@@ -1,0 +1,146 @@
+/* Tyto real-time demo: components, as they appear in the Tyto 1.2 film.
+   Needs tokens.css. Positions are px on the 1920 x 1080 stage. */
+
+/* ---------- Stage and ground ---------- */
+.ty-stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: var(--ground); color: var(--ink);
+  font-family: var(--font-words); font-weight: var(--w-medium); -webkit-font-smoothing: antialiased; transform-origin: 0 0 }
+.ty-stage * { box-sizing: border-box }
+/* two soft lavender corner glows and a dark vignette: put both first inside every view */
+.ty-desk-wash { position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(38% 55% at 0% 100%, var(--wash), transparent 72%), radial-gradient(34% 48% at 100% 0%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 72%) }
+.ty-desk-edge { position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(110% 95% at 50% 45%, transparent 62%, color-mix(in srgb, var(--ground) 70%, transparent)) }
+.ty-view { position: absolute; inset: 0 }
+
+.ty-eyebrow { font-size: var(--t-label); letter-spacing: var(--track-label); text-transform: uppercase; color: var(--main) }
+.ty-num { font-family: var(--font-numbers); font-weight: 400; letter-spacing: 0 }
+
+/* ---------- Chips ---------- */
+/* tone chip: set --tone to var(--good|--warn|--bad|--main) */
+.ty-tag { display: inline-block; padding: 6px 16px; border-radius: var(--r-chip); font-size: 21px; letter-spacing: var(--track-chip);
+  text-transform: uppercase; white-space: nowrap; vertical-align: middle; color: var(--tone, var(--main));
+  background: color-mix(in srgb, var(--tone, var(--main)) var(--chip-alpha), transparent) }
+.ty-pill { display: inline-flex; align-items: center; gap: 12px; padding: 12px 22px; border-radius: var(--r-chip);
+  background: color-mix(in srgb, var(--ink) 6%, var(--ground)); border: 1px solid var(--lavline); font-size: 28px; white-space: nowrap }
+.ty-pill::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--main) }
+
+/* ---------- Live call ---------- */
+.ty-top { position: absolute; left: var(--margin-x); top: 52px; display: flex; align-items: center; gap: 28px }
+.ty-live { display: flex; align-items: center; gap: 12px; font-size: var(--t-label); letter-spacing: var(--track-label); text-transform: uppercase }
+.ty-live i { width: 14px; height: 14px; border-radius: 50%; background: var(--bad); animation: ty-pulse 1.4s ease-in-out infinite }
+.ty-live.off i { background: var(--ink-3); animation: none }
+.ty-time { font-family: var(--font-numbers); font-size: 24px; color: var(--ink-3) }
+.ty-model { font-size: var(--t-label); color: var(--ink-3); letter-spacing: .04em }
+@keyframes ty-pulse { 50% { opacity: .55 } }
+
+/* the scene headline, shown before the first event; the stamp takes its place */
+.ty-head { position: absolute; left: var(--margin-x); top: 120px; display: flex; flex-direction: column; gap: 14px;
+  transition: opacity var(--d-quick) var(--ease-out) }
+.ty-h1 { font-size: var(--t-h1); letter-spacing: var(--track-headline); line-height: 1.05 }
+
+/* event stamp: one big coloured word with a small uppercase line under it */
+.ty-stamp { position: absolute; left: var(--margin-x); top: 120px; display: flex; flex-direction: column; gap: 12px; transform-origin: 0 50%; opacity: 0 }
+.ty-stamp b { font-size: var(--t-stamp); line-height: 1; font-weight: var(--w-medium); letter-spacing: var(--track-tight); color: var(--tone, var(--main)) }
+.ty-stamp span { font-size: 24px; letter-spacing: var(--track-chip); text-transform: uppercase; color: var(--ink-2) }
+.ty-stamp.hit { animation: ty-slam 2.1s var(--ease-out) both }
+.ty-stamp.hit.shake { animation: ty-slam 2.1s var(--ease-out) both, ty-shake .6s linear both }
+@keyframes ty-slam { 0% { opacity: 0; transform: scale(1.06) } 6% { opacity: 1 } 80% { opacity: 1; transform: scale(1) } 100% { opacity: 0 } }
+@keyframes ty-shake { 0%, 100% { translate: 0 0 } 15% { translate: -14px 4px } 30% { translate: 11px -3px } 45% { translate: -8px 2px } 60% { translate: 5px -1px } 80% { translate: -2px 0 } }
+
+/* what is being said: only the latest line, anchored at its bottom so long lines grow upward */
+.ty-say { position: absolute; left: var(--margin-x); width: 1300px; bottom: 590px; display: flex; flex-direction: column; gap: 14px }
+.ty-who { font-size: var(--t-label); letter-spacing: .14em; text-transform: uppercase; color: var(--ink-2) }
+.ty-who.agent { color: var(--main) }
+.ty-line { font-size: var(--t-say); line-height: 1.18; letter-spacing: var(--track-tight) }
+.ty-line.cut .ty-words { color: var(--ink-2) }            /* a line that was cut off */
+.ty-line .ty-tag { margin-left: 18px }
+.ty-line.glitch .ty-words { animation: ty-glitch .5s steps(2) infinite }   /* the line is dropping out */
+@keyframes ty-glitch { 0% { text-shadow: -5px 0 rgba(226,140,124,.85), 5px 0 rgba(105,147,255,.6); translate: 6px 1px }
+  50% { text-shadow: 3px 0 rgba(226,140,124,.85), -3px 0 rgba(105,147,255,.6); translate: -5px -1px } }
+
+/* the Tyto reading: risk score on the left, the one dimension that matters on the right */
+.ty-reading { position: absolute; left: var(--margin-x); width: var(--col-left); top: 540px; padding-top: 34px; border-top: 1px solid var(--hair);
+  display: grid; grid-template-columns: 400px 1fr; gap: var(--gap-section); isolation: isolate; transition: transform var(--d-meter) var(--ease-in-out) }
+.ty-reading::before { content: ""; position: absolute; left: -80px; top: -40px; width: 620px; height: 380px; background: var(--glow-risk); z-index: -1 }
+.ty-k { font-size: var(--t-label); letter-spacing: var(--track-label); text-transform: uppercase; color: var(--main) }
+.ty-risk { display: flex; flex-direction: column; gap: 10px; color: var(--tone, var(--good)) }
+.ty-risk .ty-k { color: var(--main) }
+.ty-risk-n { font-family: var(--font-numbers); font-size: var(--t-hero-num); line-height: 1; transition: color var(--d-quick) var(--ease-out) }
+.ty-risk-b { font-size: 26px; letter-spacing: var(--track-label); text-transform: uppercase }
+.ty-dim { display: flex; flex-direction: column; gap: 22px; padding-top: 6px }
+.ty-dim-h { display: flex; justify-content: space-between; align-items: baseline; margin-top: 28px }
+.ty-dim-l { font-size: var(--t-dim); letter-spacing: var(--track-tight) }
+.ty-dim-v { font-family: var(--font-numbers); font-size: var(--t-dim); color: var(--tone, var(--good)) }
+.ty-bar { position: relative; height: var(--bar-h); border-radius: var(--r-bar); background: var(--hair); overflow: hidden }
+.ty-bar i { display: block; height: 100%; border-radius: var(--r-bar); background: var(--tone, var(--good)); width: 2%;
+  transition: width var(--d-meter) var(--ease-out), background var(--d-quick) var(--ease-out) }
+
+/* the decision column on the right: one card at a time, centred */
+.ty-side { position: absolute; right: 52px; top: 100px; width: var(--col-right); display: flex; flex-direction: column; align-items: center; gap: 40px }
+.ty-decision { width: 100%; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 18px;
+  opacity: 0; transform: translateY(-16px); transition: opacity var(--d-enter) var(--ease-out), transform var(--d-enter) var(--ease-out) }
+.ty-decision.on { opacity: 1; transform: none }
+.ty-decision-k { font-size: 17px; letter-spacing: var(--track-chip); text-transform: uppercase; color: var(--ink) }
+.ty-decision-t { font-size: var(--t-card-title); line-height: 1.12; letter-spacing: var(--track-tight) }
+.ty-decision-s { font-size: 20px; line-height: 1.4; color: var(--ink-2) }   /* optional small print; the film hides it */
+/* the barge-in sensitivity slider: knob at 82% = eager, 24% = patient */
+.ty-slider { width: 100%; display: flex; align-items: center; gap: 12px; font-size: var(--t-label); color: var(--ink-2) }
+.ty-track { position: relative; flex: 1; height: 10px; border-radius: 5px; background: var(--hair) }
+.ty-track i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: var(--main); width: var(--k, 82%); transition: width var(--d-meter) var(--ease-in-out) }
+.ty-track b { position: absolute; top: 50%; left: var(--k, 82%); width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%;
+  background: var(--ink); box-shadow: 0 0 0 8px rgba(202, 183, 210, .28); transition: left var(--d-meter) var(--ease-in-out) }
+/* agent state under the card: what the agent is doing about the audio */
+.ty-agent { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center }
+.ty-agent-v { font-size: 30px; line-height: 1.2 }
+.ty-agent-s { font-size: 18px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3) }
+
+/* ---------- Caption bar ---------- */
+/* one line at a time, centred at the bottom; words sit in ink-3 and light up to ink as they are said */
+.ty-cap { position: absolute; left: 0; right: 0; bottom: 0; height: 250px; display: flex; align-items: flex-end; justify-content: center; padding: 0 120px 70px;
+  background: linear-gradient(to top, color-mix(in srgb, var(--ground) 94%, transparent) 0%, color-mix(in srgb, var(--ground) 82%, transparent) 52%, transparent 100%);
+  pointer-events: none }
+.ty-cap p { margin: 0; max-width: 1560px; font-size: var(--t-caption); line-height: 1.24; text-align: center; letter-spacing: var(--track-tight);
+  opacity: 0; transform: translateY(14px); transition: opacity 400ms var(--ease-out), transform 400ms var(--ease-out) }
+.ty-cap p.on { opacity: 1; transform: none }
+.ty-cap .w { color: color-mix(in srgb, var(--ink) 30%, var(--ground)); transition: color 120ms linear }
+.ty-cap .w.lit { color: var(--ink) }
+
+/* ---------- Screen wipe between views ---------- */
+/* a ground-coloured panel with a lavender leading edge: covers left to right, then uncovers to the right */
+.ty-wipe { position: absolute; inset: 0; z-index: 50; background: var(--ground); pointer-events: none; transform: translateX(-104%) }
+.ty-wipe::before { content: ""; position: absolute; top: 0; bottom: 0; right: -4px; width: 4px; background: var(--main); box-shadow: 0 0 80px 24px rgba(202, 183, 210, .32) }
+.ty-wipe.cover { transition: transform var(--d-wipe) var(--ease-in-out); transform: translateX(0) }
+.ty-wipe.uncover { transition: transform 500ms var(--ease-in-out); transform: translateX(104%) }
+.ty-wipe.uncover::before { right: auto; left: -4px }
+
+/* ---------- After the call: ranked calls ---------- */
+.ty-calls-head { position: absolute; left: 210px; top: 64px; display: flex; flex-direction: column; gap: 12px }
+.ty-calls-h1 { font-size: 60px; letter-spacing: var(--track-headline); line-height: 1.05 }
+.ty-calls-sub { font-size: var(--t-label); color: var(--ink-2) }
+.ty-list { position: absolute; left: 210px; top: 250px; width: 1500px; display: flex; flex-direction: column; gap: 14px; transition: opacity var(--d-quick) var(--ease-out) }
+.ty-row { position: relative; display: grid; grid-template-columns: 60px 1fr 120px 260px 220px; align-items: center; gap: 24px; height: 84px; padding: 0 28px;
+  border-radius: var(--r-row); background: var(--panel); border: 1px solid var(--hair); cursor: pointer;
+  animation: ty-rise var(--d-enter) var(--ease-out) both; transition: border-color var(--d-quick) var(--ease-out), opacity var(--d-quick) var(--ease-out) }
+.ty-row:hover, .ty-row.sel { border-color: color-mix(in srgb, var(--tone) 70%, transparent) }
+.ty-row-i { font-size: var(--t-label); color: var(--ink-3) }
+.ty-row-n { font-size: var(--t-row); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.ty-row-r { font-family: var(--font-numbers); font-size: 36px; text-align: right; color: var(--tone) }
+.ty-row-bar { height: 12px; border-radius: 6px; background: var(--hair); overflow: hidden }
+.ty-row-bar i { display: block; height: 100%; border-radius: 6px; background: var(--tone) }
+.ty-row-d { font-size: var(--t-small); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2) }
+@keyframes ty-rise { from { opacity: 0; transform: translateY(20px) } }
+
+/* the opened call */
+.ty-detail { position: absolute; left: 210px; top: 220px; width: 1500px; padding: 40px 44px 44px; border-radius: var(--r-panel); background: var(--panel-raised);
+  border: 1px solid rgba(202, 183, 210, .32); box-shadow: var(--shadow-panel); display: flex; flex-direction: column; gap: 26px;
+  opacity: 0; transform: translateY(16px); pointer-events: none; transition: opacity var(--d-quick) var(--ease-out), transform var(--d-quick) var(--ease-out) }
+.ty-detail.on { opacity: 1; transform: none; pointer-events: auto }
+.ty-detail-t { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-right: 70px }
+.ty-detail-n { font-size: 40px }
+.ty-detail-r { display: flex; align-items: baseline; gap: 18px; color: var(--tone) }
+.ty-detail-v { font-family: var(--font-numbers); font-size: var(--t-big-num); line-height: 1 }
+.ty-detail-b { font-size: 44px }
+.ty-detail-why { font-size: var(--t-row); color: var(--ink-2); margin-left: 30px }
+.ty-wave { width: 100%; height: 170px; display: block }
+.ty-wave rect.later { opacity: .35 }
+.ty-detail-x { position: absolute; right: 30px; top: 26px; width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--hair); background: none; color: var(--ink-2); font: inherit; font-size: 22px; cursor: pointer }

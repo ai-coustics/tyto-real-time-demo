@@ -1,0 +1,387 @@
+"""The per-call policy: smoothing, hold times, the nudge cooldown, the summary."""
+
+from tyto_demo.decision import strongest_cause
+from tyto_demo.brain import (
+    CLEAN_NOTE,
+    NUDGE_COOLDOWN,
+    NUDGE_REARM,
+    PATIENT_NOTE,
+    PATIENT_RELEASE,
+    TytoBrain,
+    summarize,
+)
+from tyto_demo.decision import Scores
+
+
+def make(**overrides) -> Scores:
+    base = dict.fromkeys(
+        ("risk_score", "noise", "speaker_reverb", "speaker_loudness", "interfering_speech", "packet_loss", "codec_degradation"),
+        0.0,
+    )
+    base.update(overrides)
+    return Scores(**base)
+
+
+CLEAN = make(risk_score=0.1, noise=0.1)
+VOICES = make(risk_score=0.7, interfering_speech=0.8)
+DROPOUTS = make(risk_score=0.7, packet_loss=0.6)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def feed(brain, scores, n):
+    return [brain.on_scores(scores) for _ in range(n)]
+
+
+def test_one_bad_second_changes_nothing():
+    brain = TytoBrain()
+    feed(brain, CLEAN, 3)
+    tick = brain.on_scores(VOICES)
+    assert tick.profile == "eager" and tick.nudge is None and not tick.notes
+
+
+def test_other_voices_make_barge_in_patient_and_tell_the_agent():
+    brain = TytoBrain()
+    feed(brain, CLEAN, 2)
+    ticks = feed(brain, VOICES, 4)
+    changed = [t for t in ticks if t.profile_changed]
+    assert len(changed) == 1 and changed[0].profile == "patient"
+    assert PATIENT_NOTE in changed[0].notes
+    assert ticks[-1].profile == "patient"
+
+
+def test_patient_is_held_until_the_room_stays_calm():
+    brain = TytoBrain()
+    feed(brain, VOICES, 4)
+    ticks = feed(brain, CLEAN, 12)
+    released = next(i for i, t in enumerate(ticks) if t.profile == "eager")
+    # the smoothed score has to fall under the trip first, then stay there
+    assert released >= PATIENT_RELEASE - 1
+    assert all(t.profile == "eager" for t in ticks[released:])
+
+
+def test_a_room_hovering_around_the_trip_level_stays_patient():
+    brain = TytoBrain()
+    feed(brain, VOICES, 4)
+    hover = [make(risk_score=0.7, interfering_speech=v) for v in (0.5, 0.36, 0.33, 0.36, 0.41, 0.34, 0.32, 0.38, 0.47, 0.35)]
+    ticks = [brain.on_scores(s) for s in hover * 2]
+    assert all(t.profile == "patient" for t in ticks)
+
+
+def test_the_first_score_cannot_act_alone():
+    brain = TytoBrain()
+    tick = brain.on_scores(make(risk_score=0.9, interfering_speech=0.9))
+    assert tick.profile == "eager" and tick.nudge is None and tick.scores.risk_score < 0.3
+
+
+def test_room_note_once_per_cause_and_once_when_clean_again():
+    brain = TytoBrain()
+    ticks = feed(brain, VOICES, 5) + feed(brain, CLEAN, 12)
+    notes = [n for t in ticks for n in t.notes if n.startswith("Audio note")]
+    assert len(notes) == 2
+    assert "other voices" in notes[0] and notes[1] == CLEAN_NOTE
+
+
+def test_causes_trading_the_lead_are_each_noted_once():
+    brain = TytoBrain()
+    feed(brain, VOICES, 5)
+    both = [make(risk_score=0.7, interfering_speech=0.8), make(risk_score=0.7, interfering_speech=0.1, packet_loss=0.9)]
+    ticks = [brain.on_scores(s) for s in both * 2 * 6]
+    notes = [n for t in ticks for n in t.notes if n.startswith("Audio note")]
+    assert len(notes) <= 1  # the dropouts, once; the voices were noted before
+
+
+def test_dropouts_tell_the_agent_to_read_back_but_keep_barge_in_eager():
+    brain = TytoBrain()
+    ticks = feed(brain, DROPOUTS, 4)
+    assert any("repeating them back" in n for t in ticks for n in t.notes)
+    assert all(t.profile == "eager" for t in ticks)
+
+
+def test_no_note_while_the_risk_is_in_the_good_band():
+    brain = TytoBrain()
+    ticks = feed(brain, make(risk_score=0.2, packet_loss=0.7), 6)
+    assert not any(t.notes for t in ticks) and ticks[-1].room == ""
+
+
+def test_nudges_once_then_waits_for_the_cooldown():
+    clock = Clock()
+    brain = TytoBrain(clock=clock)
+    nudges = []
+    for _ in range(int(NUDGE_COOLDOWN) + 5):
+        tick = brain.on_scores(VOICES)
+        if tick.nudge:
+            nudges.append(clock.t)
+        clock.t += 1.0
+    assert len(nudges) == 2
+    assert nudges[1] - nudges[0] >= NUDGE_COOLDOWN
+
+
+def test_a_problem_that_cleared_and_came_back_is_asked_about_sooner():
+    clock = Clock()
+    brain = TytoBrain(clock=clock)
+
+    def run(scores, seconds):
+        hits = []
+        for _ in range(seconds):
+            if brain.on_scores(scores).nudge:
+                hits.append(clock.t)
+            clock.t += 1.0
+        return hits
+
+    first = run(VOICES, 6)
+    run(CLEAN, 15)
+    second = run(VOICES, 20)
+    assert len(first) == 1 and len(second) == 1
+    assert NUDGE_REARM <= second[0] - first[0] < NUDGE_COOLDOWN
+
+
+def test_nudge_threshold_is_clamped_to_the_warn_band():
+    brain = TytoBrain()
+    brain.nudge_threshold = 0.9
+    assert brain.nudge_threshold == 0.5
+    brain.nudge_threshold = 0.0
+    assert brain.nudge_threshold == 0.3
+
+
+def test_summary_flags_a_call_with_a_fifth_of_its_seconds_degraded():
+    assert summarize([0.1] * 8 + [0.6] * 2, {"noise": 2})["flagged"] is True
+    fine = summarize([0.1] * 9 + [0.6], {})
+    assert fine["flagged"] is False and fine["dominant"] is None
+    assert summarize([], {})["windows"] == 0
+
+
+def test_summary_names_the_most_frequent_cause():
+    brain = TytoBrain()
+    feed(brain, VOICES, 6)
+    feed(brain, DROPOUTS, 2)
+    assert brain.summary()["dominant"] == "interfering_speech"
+
+
+# -- the decisions ------------------------------------------------------------- #
+
+
+def keys(ticks, on=None):
+    return [(d.key, d.on) for t in ticks for d in t.decisions]
+
+
+def test_a_busy_room_turns_on_cleaning_and_the_barge_in_gate_together():
+    brain = TytoBrain()
+    ticks = feed(brain, VOICES, 4)
+    assert keys(ticks)[:3] == [("turn_end", True), ("clean", True), ("barge_in", True)]
+    ticks = feed(brain, CLEAN, 14)
+    assert {("clean", False), ("barge_in", False), ("turn_end", False)} <= set(keys(ticks))
+
+
+def test_dropouts_make_the_agent_wait_and_speak_briefly_until_the_line_is_stable():
+    brain = TytoBrain()
+    brain.turn_started()
+    ticks = feed(brain, DROPOUTS, 5)
+    assert ("brief", True) in keys(ticks) and ("wait", True) in keys(ticks)
+    assert brain.line_bad and any("one short sentence" in n for t in ticks for n in t.notes)
+    ticks = feed(brain, CLEAN, 14)
+    assert ("wait", False) in keys(ticks) and not brain.line_bad
+
+
+def test_a_noisy_room_does_not_start_the_line_modes():
+    brain = TytoBrain()
+    ticks = feed(brain, make(risk_score=0.7, noise=0.8, packet_loss=0.36, codec_degradation=0.55), 10)
+    assert not brain.line_bad and ("wait", True) not in keys(ticks)
+    # a loud event pushes packet loss over the trip level, but noise still leads
+    ticks = feed(brain, make(risk_score=0.8, noise=0.88, packet_loss=0.7, codec_degradation=0.55), 6)
+    assert not brain.line_bad and ("wait", True) not in keys(ticks)
+
+
+def test_the_agents_own_echo_is_not_scored():
+    brain = TytoBrain()
+    echo = make(risk_score=0.7, speaker_reverb=0.85, packet_loss=0.3)
+    ticks = [brain.on_scores(echo, agent_share=1.0) for _ in range(8)]
+    assert all(t.skipped and not t.decisions and not t.notes for t in ticks)
+    assert brain.risks == []
+    # the same reading while the caller talks is theirs
+    assert not brain.on_scores(echo, agent_share=1.0, caller_spoke=True).skipped
+
+
+def test_a_turn_spoken_on_bad_audio_is_asked_again_then_only_confirmed():
+    brain = TytoBrain()
+    bad = make(risk_score=0.8, packet_loss=0.8)
+    feed(brain, bad, 2)
+
+    def turn(scores):
+        brain.turn_started()
+        feed(brain, scores, 2)
+        return brain.turn_stopped()
+
+    first, second = turn(bad), turn(bad)
+    assert first.key == "repeat" and second.key == "confirm"  # never twice in a row
+    assert turn(bad).key == "repeat" and turn(bad).key == "confirm"
+    assert turn(bad).key == "confirm"  # and at most twice a call
+
+
+def test_a_turn_on_clean_audio_or_with_one_stray_spike_is_trusted():
+    brain = TytoBrain()
+    feed(brain, CLEAN, 3)
+    brain.turn_started()
+    brain.on_scores(make(risk_score=0.85, packet_loss=0.5))  # one spike: the average stays low
+    brain.on_scores(CLEAN)
+    assert brain.turn_stopped() is None
+
+
+def test_the_card_update_is_held_on_bad_audio_then_moved_to_a_link():
+    brain = TytoBrain()
+    feed(brain, CLEAN, 3)
+    assert brain.commit_check() == ("ok", None)
+    feed(brain, make(risk_score=0.9, noise=0.9), 6)
+    status, decision = brain.commit_check()
+    assert status == "hold" and decision.key == "hold"
+    status, decision = brain.commit_check()
+    assert status == "link" and decision.key == "channel"
+    feed(brain, CLEAN, 20)
+    assert brain.commit_check()[0] == "ok"
+
+
+def test_after_two_asks_the_agent_offers_another_channel_and_stops_asking():
+    clock = Clock()
+    brain = TytoBrain(clock=clock)
+    seen = []
+    for _ in range(200):
+        clock.t += 1
+        seen += [d.key for d in brain.on_scores(VOICES).decisions if d.say]
+    assert seen == ["ask", "ask", "channel"]
+
+
+def test_quiet_speech_is_asked_about_once_and_only_while_the_caller_speaks():
+    brain = TytoBrain()
+    quiet = make(risk_score=0.03, speaker_loudness=0.27)
+    assert not any(t.decisions for t in feed(brain, quiet, 10))  # nobody speaking: not judged
+    ticks = [brain.on_scores(quiet, caller_spoke=True) for _ in range(12)]
+    said = [d for t in ticks for d in t.decisions]
+    assert [d.key for d in said] == ["speak_up"] and "speak up" in said[0].say
+
+
+def test_normal_speech_is_not_asked_to_speak_up():
+    brain = TytoBrain()
+    ticks = [brain.on_scores(make(risk_score=0.03, speaker_loudness=0.7), caller_spoke=True) for _ in range(12)]
+    assert not any(t.decisions for t in ticks)
+
+
+def test_a_flagged_call_is_routed_to_qa_and_kept_out_of_training():
+    brain = TytoBrain()
+    feed(brain, VOICES, 10)
+    summary = brain.summary()
+    assert summary["route"] == "qa_review" and summary["training"] == "excluded"
+    assert summary["decisions"] and [d["key"] for d in summary["decisions"][:3]] == ["turn_end", "clean", "barge_in"]
+    clean = TytoBrain()
+    feed(clean, CLEAN, 10)
+    assert clean.summary()["route"] == "none" and clean.summary()["training"] == "eligible"
+
+
+def test_a_caller_far_from_the_microphone_is_asked_to_come_closer_once():
+    brain = TytoBrain()
+    far = make(risk_score=0.13, speaker_reverb=0.7, speaker_loudness=0.6)
+    ticks = [brain.on_scores(far, caller_spoke=True) for _ in range(15)]
+    said = [d for t in ticks for d in t.decisions if d.say]
+    assert [d.key for d in said] == ["closer"] and "speakerphone" in said[0].say
+
+
+def test_a_detail_taken_on_bad_audio_holds_the_card_once_even_if_the_room_is_quiet_now():
+    brain = TytoBrain()
+    feed(brain, make(risk_score=0.8, packet_loss=0.8), 3)
+    brain.turn_started()
+    feed(brain, make(risk_score=0.8, packet_loss=0.8), 2)
+    assert brain.turn_stopped().key == "repeat"
+    feed(brain, CLEAN, 20)
+    brain.turn_started()
+    assert brain.turn_stopped() is None  # they said it again, clean
+    assert brain.commit_check()[0] == "hold"  # read back first
+    brain.turn_started()
+    assert brain.turn_stopped() is None  # a clear yes
+    assert brain.commit_check()[0] == "ok"
+
+
+def test_in_a_busy_room_with_cleaning_on_the_words_are_kept_and_read_back():
+    brain = TytoBrain()
+    feed(brain, VOICES, 6)  # cleaning is on by now
+    brain.turn_started()
+    feed(brain, VOICES, 2)
+    decision = brain.turn_stopped()
+    assert decision.key == "confirm" and "cleaned" in decision.why
+
+
+def test_dropouts_in_a_busy_room_still_cost_the_turn():
+    brain = TytoBrain()
+    feed(brain, VOICES, 6)
+    brain.turn_started()
+    feed(brain, make(risk_score=0.9, interfering_speech=0.5, packet_loss=0.9), 3)
+    assert brain.turn_stopped().key == "repeat"
+
+
+def test_one_second_of_leading_packet_loss_does_not_start_the_line_modes():
+    # a loud moment in a noisy room: after smoothing, loss leads for a single score, then noise again
+    brain = TytoBrain()
+    brain.turn_started()
+    room = make(risk_score=0.4, noise=0.6, packet_loss=0.2)
+    loud = make(risk_score=0.6, noise=0.3, packet_loss=0.95)
+    feed(brain, room, 10)
+    led = [strongest_cause(brain.on_scores(x).scores)["key"] for x in (loud, loud, room, room)]
+    assert led.count("packet_loss") == 1 and not brain.line_bad
+    # dropouts that stay do start them
+    feed(brain, loud, 3)
+    assert brain.line_bad
+
+
+def test_the_line_modes_wait_for_the_callers_first_word():
+    # the opening seconds of a real call read as packet loss before anyone has spoken
+    brain = TytoBrain()
+    loss = make(risk_score=0.6, packet_loss=0.9)
+    feed(brain, loss, 6)
+    assert not brain.line_bad
+    brain.turn_started()
+    feed(brain, loss, 2)
+    assert brain.line_bad
+
+
+def test_the_turn_ends_on_the_callers_voice_only_for_other_voices_and_not_on_a_dropping_line():
+    brain = TytoBrain()
+    noise = make(risk_score=0.6, noise=0.7)
+    assert ("turn_end", True) not in keys(feed(brain, noise, 4))  # noise does not hold a turn open
+    brain = TytoBrain()
+    brain.turn_started()
+    feed(brain, VOICES, 4)
+    lossy = make(risk_score=0.7, interfering_speech=0.6, packet_loss=0.9)
+    ticks = feed(brain, lossy, 12)
+    assert ("wait", True) in keys(ticks) and ("turn_end", False) in keys(ticks)
+
+
+def test_a_window_holding_only_the_agents_echo_is_left_out_even_when_she_spoke_part_of_it():
+    brain = TytoBrain()
+    echo = make(risk_score=0.78, packet_loss=0.76, speaker_reverb=0.4, speaker_loudness=0.3)
+    ticks = [brain.on_scores(echo, agent_share=0.4) for _ in range(6)]
+    assert all(t.skipped for t in ticks) and not keys(ticks) and not brain.risks
+    # the same reading while the caller speaks is theirs
+    assert not brain.on_scores(echo, agent_share=0.4, caller_spoke=True).skipped
+
+
+def test_a_busy_room_is_heard_while_the_agent_talks():
+    brain = TytoBrain()
+    ticks = [brain.on_scores(VOICES, agent_share=0.9) for _ in range(4)]
+    assert not any(t.skipped for t in ticks) and ("barge_in", True) in keys(ticks)
+
+
+def test_a_quiet_room_that_reads_as_noise_changes_nothing():
+    brain = TytoBrain()
+    assert not keys(feed(brain, make(risk_score=0.05, noise=0.62, speaker_loudness=0.7), 20))
+
+
+def test_a_speech_to_speech_agent_gets_no_turn_end_decision_and_its_own_wording():
+    brain = TytoBrain(speech_to_speech=True)
+    ticks = feed(brain, VOICES, 6)
+    assert ("clean", True) in keys(ticks) and "turn_end" not in [k for k, _ in keys(ticks)]
+    clean = next(d for t in ticks for d in t.decisions if d.key == "clean")
+    assert "the model now hears" in clean.why
