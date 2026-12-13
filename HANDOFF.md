@@ -5,13 +5,12 @@ Written 2026-12-13 for the next agent picking this up. Read this, then `README.m
 
 ## State
 
-- Branch `ver/pipecat-film-demo`. The last commit on it is `2c7d299`; everything since
-  is uncommitted in the working tree (the whole `tyto_demo/`, `web/`, `tests/`, `tools/`,
-  `DEMO.md`, this file, and edits to `bot.py`, `README.md`, `.gitignore`).
-- A snapshot of that working tree is saved as the local branch
-  `backup/pipecat-film-demo-2026-12-13` (one commit on top of `2c7d299`). Nothing is pushed.
-- The owner has declined to commit on the working branch three times. Do not commit,
-  push or open a PR unless asked.
+- Work on branch `ver/pipecat-film-demo`. All work up to 2026-12-13 is committed on
+  it, locally only: the branch has no upstream and nothing is pushed.
+- `backup/pipecat-film-demo-2026-12-13` is a restore point at commit `98fdce6`. Leave
+  it where it is and do not work on it.
+- The owner wants these experiments kept local. Never push or open a PR unless asked,
+  and commit only when asked.
 - `.venv/bin/python -m pytest`: 88 passed.
 
 ## Run
@@ -37,7 +36,7 @@ per call in the developer panel's Stack tab:
 `tyto_demo/brain.py` is the policy (pure Python, fully tested). `bot.py` builds the
 pipeline and carries each decision out. `web/app.js` only draws what the bot sends.
 
-## Done in the last two working days (all uncommitted)
+## Done in the last two working days
 
 1. Speech-to-speech agent. `CleanLiveLLM` wraps Pipecat's `OpenAILiveLLMService` with
    Quail in front of the audio the model hears and reports the caller's turns
