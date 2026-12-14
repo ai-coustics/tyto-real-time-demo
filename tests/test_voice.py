@@ -49,3 +49,24 @@ def test_the_tap_remembers_a_voice_until_it_is_asked():
     assert tap.take("vf") is True and tap.take("vf") is False
     tap._heard["vf"], tap._gates["vf"].on = True, True  # still speaking when asked
     assert tap.take("vf") is True and tap.take("vf") is True  # counts for the next window too
+
+
+def test_background_needs_both_detectors_and_no_recent_focused_voice(monkeypatch):
+    from types import SimpleNamespace
+    from tyto_demo import voice
+
+    tap = voice.VoiceTap.__new__(voice.VoiceTap)
+    tap._vads = dict.fromkeys(voice.MODELS)
+    tap._gates = {"vf": Gate(), "ms": Gate()}
+    tap._gates["ms"].on = True
+    tap._last_stop = {"vf": 1.0, "ms": 0.0}
+    now = 1.4
+    monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: now))
+    assert not tap.background_only()
+    now = 2.0
+    assert tap.background_only()
+    tap._gates["vf"].on = True
+    assert not tap.background_only()
+    tap._gates["vf"].on = False
+    del tap._vads["vf"]
+    assert not tap.background_only()

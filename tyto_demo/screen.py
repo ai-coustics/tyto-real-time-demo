@@ -78,9 +78,6 @@ class AgentLine(FrameProcessor):
             await self.close()
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._quiet()
-            if self._since is not None:
-                self._spoke.append((self._since, time.monotonic()))
-                self._since = None
             if not self._timed:
                 await self._stop_pacer()
                 self._show(self._pending)  # it finished, so all of it was said
@@ -88,6 +85,10 @@ class AgentLine(FrameProcessor):
         await self.push_frame(frame, direction)
 
     def _quiet(self):
+        # A cut-off reply may never get a separate BotStoppedSpeakingFrame.
+        if self._since is not None:
+            self._spoke.append((self._since, time.monotonic()))
+            self._since = None
         if self._speaking:
             self._send({"type": "floor", "who": "agent", "ev": "stop"})
         self._speaking = False

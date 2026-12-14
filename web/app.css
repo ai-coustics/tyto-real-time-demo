@@ -92,6 +92,20 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--main); outl
 .app-field input[type=range] { width: 100%; height: 24px; margin: 0; accent-color: var(--main) }
 .app-check { display: flex; gap: 16px; align-items: flex-start; cursor: pointer }
 .app-check input { flex: none; width: 24px; height: 24px; margin: 3px 0 0; accent-color: var(--main) }
+#drawer { max-height: calc(var(--stage-h, 1080px) - 130px); overflow-y: auto }
+.app-input { border-top: 1px solid var(--hair); padding-top: 24px; display: grid; gap: 16px }
+.app-input .app-field-s { margin: 0; color: var(--ink-2) }
+.app-effects, .app-levels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.app-input-badge, .app-effects button { font: inherit; font-size: 20px; color: var(--main); background: var(--panel);
+  border: 1px solid var(--lavline); border-radius: 14px; cursor: pointer; padding: 12px 16px; text-align: left }
+.app-input-badge { border-radius: var(--r-chip); padding: 5px 16px; white-space: nowrap }
+.app-input-badge:hover, .app-effects button:hover { border-color: var(--main) }
+.app-effects button:first-child { grid-column: span 2 }
+.app-effects button[aria-pressed=true] { background: var(--main); color: var(--ground) }
+.app-effects button:disabled { opacity: .5; cursor: default }
+.app-effects kbd { font: 400 .8em var(--font-numbers); margin-right: 14px }
+.app-levels { font-size: 17px; color: var(--ink-2); gap: 6px 22px }
+.app-levels b { float: right; font: 400 17px var(--font-numbers); color: var(--main) }
 
 /* ---------- Developer panel (press D): the same drawer, denser ---------- */
 .app-dev { width: 420px; gap: 16px; padding: 24px 28px 22px; font-size: 19px; max-height: calc(var(--stage-h, 1080px) - 128px); overflow-y: auto }
@@ -149,6 +163,19 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--main); outl
   border-bottom: 1px solid var(--hair) }
 .app-link:hover { color: var(--ink); border-color: var(--lavline) }
 .app-note { font-size: 26px; color: var(--bad); min-height: 32px }
+.app-notice { display: none }
+html[data-transport="websocket"] .app-note:empty { display: none }
+html[data-transport="websocket"] .app-note:empty + .app-notice { display: block; font-size: 22px; color: var(--ink-2); min-height: 32px }
+
+/* ---------- Call history ---------- */
+.ty-calls-head { width: 1500px }
+.app-call-sort { position: absolute; right: 0; bottom: 0; display: flex; padding: 4px; gap: 4px;
+  border: 1px solid var(--hair); border-radius: var(--r-chip); background: var(--panel) }
+.app-call-sort button { flex: 1; white-space: nowrap; font: inherit; font-size: var(--t-label); color: var(--ink-2);
+  background: none; border: 0; border-radius: var(--r-chip); padding: 12px 24px; cursor: pointer }
+.app-call-sort button:hover { color: var(--ink) }
+.app-call-sort button[aria-pressed=true] { color: var(--ground); background: var(--main) }
+.ty-row { font: inherit; color: inherit; text-align: left }
 
 /* ---------- The opened call: recording controls ---------- */
 .app-wave-h { display: flex; align-items: center; gap: 28px }
@@ -158,8 +185,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--main); outl
 .ty-wave { cursor: pointer }
 .app-empty { font-size: var(--t-row); color: var(--ink-3); padding: 28px 0 }
 /* an opened call takes the view: the list steps aside, "All calls" brings it back */
-.ty-calls-head, .ty-list { transition: opacity var(--d-quick) var(--ease-out) }
-#v-after.open .ty-calls-head, #v-after.open .ty-list { opacity: 0; pointer-events: none }
+.ty-calls-head, .ty-list { transition: opacity var(--d-quick) var(--ease-out), visibility var(--d-quick) }
+#v-after.open .ty-calls-head, #v-after.open .ty-list { opacity: 0; pointer-events: none; visibility: hidden }
 .app-back { position: absolute; left: calc((var(--stage-w, 1920px) - 1500px) / 2); top: 52px; height: 28px; display: none; align-items: center; gap: 12px;
   font: inherit; font-size: 18px; line-height: 1; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-2); background: none; border: 0; padding: 0; cursor: pointer }
 .app-back::before { content: "\2190"; font-size: 22px; letter-spacing: 0; transform: translateY(-1px) }
@@ -169,6 +196,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--main); outl
 .app-back.app-again::before { content: none }
 .ty-detail { top: 108px }
 .ty-detail-t { padding-right: 0 }
+.ty-detail-n { margin-right: auto }
 .ty-wave .skip { stroke: var(--ink-3); stroke-width: 3; stroke-dasharray: .1 9; stroke-linecap: round; vector-effect: non-scaling-stroke }
 .app-skip { margin-left: auto; font-size: 18px; color: var(--ink-3) }
 .ty-wave circle { transition: r var(--d-quick) var(--ease-out) }
@@ -214,6 +242,12 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--main); outl
   .app-drawer { position: fixed; right: 12px; top: 48px; width: 300px; max-width: calc(100vw - 24px); padding: 18px 18px 20px; border-radius: 16px;
     gap: 18px; font-size: 14px }
   .app-drawer-h { font-size: 11px }
+  #drawer { max-height: calc(100dvh - 60px) }
+  .app-input { gap: 10px; padding-top: 14px }
+  .app-effects button { padding: 10px; font-size: 14px }
+  .app-effects kbd { margin-right: 8px }
+  .app-input-badge { font-size: 11px; padding: 5px 10px }
+  .app-levels, .app-levels b { font-size: 12px }
   .app-dev { width: 320px; max-height: calc(100dvh - 60px); gap: 14px; padding: 16px 16px 18px; font-size: 13px }
   .app-dev-stack, .app-dev-lat table, .app-dev-k { font-size: 11px }
   .app-knob b, .app-meter b { font-size: 13px }
@@ -243,6 +277,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--main); outl
   .app-start { font-size: 18px; padding: 14px 26px }
   .app-link { font-size: 14px; padding: 4px 0 }
   .app-note { font-size: 14px; min-height: 18px }
+  html[data-transport="websocket"] .app-note:empty + .app-notice { font-size: 14px; min-height: 18px }
   .ty-say { position: static; transform: none; width: auto; order: 2; gap: 8px; min-height: 96px; justify-content: flex-end }
   .ty-line .ty-tag { margin-left: 8px }
   .ty-tag { font-size: 10px; padding: 4px 9px }
@@ -278,8 +313,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--main); outl
   .app-force li { font-size: 14px; gap: 9px }
   .app-force li::before { width: 6px; height: 6px }
   /* after the call */
-  .ty-calls-head { position: static; gap: 8px }
+  .ty-calls-head { position: static; width: auto; gap: 8px }
   .ty-calls-h1 { font-size: 28px }
+  .app-call-sort { position: static; margin-top: 6px }
+  .app-call-sort button { font-size: 14px; padding: 12px 8px }
   .ty-list { position: static; width: auto; gap: 8px }
   .ty-row { grid-template-columns: 18px 1fr 52px; gap: 10px; height: 52px; padding: 0 14px; border-radius: 12px }
   .ty-row-r { font-size: 18px }

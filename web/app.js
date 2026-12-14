@@ -1,5 +1,5 @@
 // Tyto real-time demo: the page. A thin client: it captures the mic, plays the
-// agent, and renders the messages the bot sends on the WebRTC data channel.
+// agent, and renders the messages the bot sends over WebRTC or WebSocket.
 // Sections 1 to 4 are the design handoff's renderer; 5 is the real call.
 
 // ---------------------------------------------------------------------------
@@ -45,13 +45,15 @@ function resetLive() {
   $('head').classList.remove('gone'); $('stamp').className = 'ty-stamp'; $('say').hidden = true; $('note').textContent = '';
   $('risk-n').textContent = '-.--'; $('risk-b').textContent = 'listening'; $('risk').style.setProperty('--tone', 'var(--ink-3)');
   $('dim').classList.add('off'); $('reading').classList.add('solo');
-  renderForce(); restHero(); $('turns').hidden = true; renderRule(); renderLat(); syncKnobs();
+  renderForce(); restHero(); $('turns').hidden = true; $('levels').hidden = true;
+  renderRule(); renderLat(); syncKnobs(); renderInput();
 }
 
 function handle(m) {
   switch (m.type) {
     case 'status':
       S.live = m.state === 'live'; $('live').classList.toggle('off', !S.live);
+      S.sample = m.label === 'Sample'; renderInput();
       $('live-l').textContent = S.live ? (m.label === 'Sample' ? 'Sample call' : 'Live call') : (m.label || 'Disconnected');
       if (S.live) { S.startedAt = now(); $('head').classList.add('gone'); restHero(); startTurns(); }
       break;
@@ -59,10 +61,11 @@ function handle(m) {
     case 'ttfb': if (S.ttfb[m.svc] == null) S.ttfb[m.svc] = m.s; break;      // the first one after your turn ended
     case 'tuning': onTuning(m); break;
     case 'scores': onScores(m.scores); break;
+    case 'rehearsal': inputMode = m.mode; renderInput(); break;
     case 'transcript': onTranscript(m.who, m.text, m.final, m.replace); break;
     case 'decision': onDecision(m); break;
     case 'card': onCard(m.status); break;
-    case 'barge_in': onBargeIn(m.outcome); floorBarge(m.outcome); break;
+    case 'barge_in': onBargeIn(m); floorBarge(m.outcome); break;
     case 'floor': onFloor(m); break;
     case 'vad': onVad(m); break;
     case 'vadp': onVadLevel(m); break;
@@ -73,20 +76,29 @@ function handle(m) {
 function onScores(s) {
   const first = !S.scores; S.scores = s; S.series.push({ t: (now() - S.startedAt) / 1000, risk: s.risk_score });
   const c = strongestCause(s);
+  const agent = S.floor.agent.at(-1);
+  if (agent && agent.b == null && s.interfering_speech > TH.interfering_speech[1]) agent.voices = true;
   if (c) S.causeTotals[c.key] = (S.causeTotals[c.key] || 0) + 1;
   // risk score
   const rb = band(s.risk_score);
   $('risk').style.setProperty('--tone', tone(rb));
   $('risk-n').textContent = s.risk_score.toFixed(2); $('risk-b').textContent = rb + ' risk';
-  // the one dimension behind it, shown only while the risk is at or over the threshold from Settings:
-  // the strongest cause, else the highest reading
-  const risky = s.risk_score >= settings.nudge_threshold;
+  // Keep the reading still when risk hovers around the threshold. This is display-only.
+  const risky = s.risk_score >= settings.nudge_threshold - (S.dimKey ? 0.03 : 0);
+  if (!risky) S.dimKey = null;
   $('dim').classList.toggle('off', !risky); $('reading').classList.toggle('solo', !risky);   // alone, the score sits in the centre
   if (risky) {
     S.dimKey = c ? c.key : CAUSES.reduce((a, b) => (s[b.key] > s[a.key] ? b : a)).key;
     const v = s[S.dimKey], db = band(v, TH[S.dimKey]);
     $('dim').style.setProperty('--tone', tone(db));
     $('dim-l').textContent = LABEL[S.dimKey]; $('dim-v').textContent = v.toFixed(2); $('dim-bar').style.width = Math.max(2, v * 100).toFixed(1) + '%';
+  }
+  if (!S.sample) {
+    $('levels').hidden = false;
+    $('level-voices').textContent = s.interfering_speech.toFixed(2);
+    $('level-noise').textContent = s.noise.toFixed(2);
+    $('level-loss').textContent = s.packet_loss.toFixed(2);
+    $('level-loud').textContent = s.speaker_loudness.toFixed(2);
   }
   // stamp: the line starts dropping out (once per episode)
   const pl = !!c && c.key === 'packet_loss' && s.packet_loss >= TH.packet_loss[1] && s.risk_score > RISK_TH[1];
@@ -116,23 +128,23 @@ function renderLine() {
     const max = parseFloat(getComputedStyle($('line')).lineHeight) * (rows + .3);
     while ($('line').offsetHeight > max && t.includes(' ')) { t = t.slice(t.indexOf(' ') + 1); w.textContent = '\u2026 ' + t; } }
   const dropping = L.who === 'user' && S.dropping;
-  const tag = dropping ? { tag: 'Dropping out', tone: 'bad' } : L;
+  const tag = dropping && !L.tag ? { tag: 'Dropping out', tone: 'bad' } : L;
   $('tag').hidden = !tag.tag; if (tag.tag) { $('tag').textContent = tag.tag; $('tag').style.setProperty('--tone', tone(tag.tone)); }
   $('line').className = 'ty-line' + (L.cut ? ' cut' : '') + (dropping && !L.final ? ' glitch' : '');
 }
 
-function onBargeIn(outcome) {
-  // "False" when Tyto hears other voices or noise at that moment; otherwise the caller cut in
-  const s = S.scores, voices = !!s && (s.interfering_speech > TH.interfering_speech[1] || s.noise > TH.noise[1]);
+function onBargeIn({ outcome, background }) {
+  // A noisy room alone cannot tell us who interrupted.
+  const voices = S.sample ? !!S.scores : background;
   if (outcome === 'interrupted') {
     if (voices) S.barges++;
     if (S.line && S.line.who === 'agent') { S.line.cut = true; S.line.text = S.line.text.replace(/[.,]?$/, '…');
-      Object.assign(S.line, voices ? { tag: 'False barge-in', tone: 'bad' } : { tag: 'Interrupted', tone: 'main' }); renderLine(); }
-    if (voices) stamp('False barge-in', '×' + S.barges + ' · a voice behind you cut the agent off', 'bad', true);
-    else stamp('Barge-in', 'you cut in · the agent stops', 'main', false);
+      Object.assign(S.line, voices ? { tag: 'Likely background', tone: 'bad' } : { tag: 'Interrupted', tone: 'main' }); renderLine(); }
+    if (voices) stamp('Likely false barge-in', '×' + S.barges + ' · other voices heard as the agent stopped', 'bad', true);
+    else stamp('Barge-in', 'speech interrupted the agent', 'main', false);
   } else {
     S.ignoredThisTurn = true;
-    stamp('Barge-in ignored', 'a voice behind you · the agent keeps talking', 'good', false);
+    stamp('Barge-in ignored', 'the agent kept the floor', 'good', false);
   }
 }
 
@@ -157,9 +169,10 @@ function onDecision(m) {
 // nothing new: back to the newest mode still in force, or to "no change"
 function restHero() {
   S.heroHeld = 0; const d = S.modes[S.modes.length - 1];
-  if (d) showHero(d.title, d.why, 'main');
+  if (!S.sample && !settings.tyto_acts) showHero('Watching only', 'Tyto scores the audio. Turn on actions in Settings to let the agent adapt.', 'ink-3');
+  else if (d) showHero(d.title, d.why, 'main');
   else if (!S.live) showHero('Nothing yet', 'What the agent does about your audio shows up here.', 'ink-3');
-  else if (!S.scores) showHero('Listening', 'The first Tyto score comes a few seconds in.', 'ink-3');
+  else if (!S.scores) showHero('Listening', S.sample ? 'The first Tyto score comes a few seconds in.' : 'Scoring starts after 8 seconds. Speak when the agent finishes.', 'ink-3');
   else if (band(S.scores.risk_score) === 'good') showHero('No change needed', 'Your audio is fine. The agent runs as usual.', 'ink-3');
   else showHero('Watching', 'Risk is up. The agent acts once it lasts.', 'ink-3');
   S.heroRest = true;                        // nothing decided is on show, so the next score may change this text
@@ -176,7 +189,7 @@ function renderForce() {
 }
 // the card update is the agent's one tool call: Tyto can hold it
 function onCard(status) {
-  if (status === 'updated') stamp('Card updated', 'audio was good enough to commit', 'good', false);
+  if (status === 'updated') stamp('Card updated', !S.sample && !settings.tyto_acts ? 'Tyto was watching only' : 'audio was good enough to commit', 'good', false);
   else if (status === 'held') stamp('Update held', 'details were taken on bad audio', 'bad', true);
   else stamp('Moved to a text link', 'the audio did not improve', 'main', false);
 }
@@ -204,21 +217,34 @@ function summarize(name, series, causeTotals) {       // for a call the bot did 
     cause: dominant ? dominant[0] : null, audio: null, decisions: S.log.slice() };
 }
 let CALLS = [], LOCAL = [], selected = null, sweep = 0;
+let recentFirst = false;
+$('sort-risk').onclick = () => { recentFirst = false; renderCalls(); };
+$('sort-recent').onclick = () => { recentFirst = true; renderCalls(); };
 async function loadCalls() {
   try {
     const saved = await (await fetch('/api/calls')).json();
-    CALLS = saved.map((c) => ({ id: c.id, name: c.name, risks: c.risks, times: c.times, duration: c.duration, mean: c.mean_risk,
+    // Put the full start time first so two calls in one minute are distinct even on a narrow screen.
+    CALLS = saved.map((c) => ({ id: c.id, name: c.id.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/, '$4:$5:$6 · $1-$2-$3'),
+      rehearsal: c.rehearsal, risks: c.risks, times: c.times, duration: c.duration, mean: c.mean_risk,
       degraded: c.degraded_fraction, flagged: c.flagged, cause: c.dominant, audio: c.audio, decisions: c.decisions || [] }));
   } catch (e) { CALLS = []; }
 }
 function renderCalls() {
-  const all = [...CALLS, ...LOCAL], ranked = all.sort((a, b) => b.mean - a.mean), shown = ranked.slice(0, 6);
-  $('calls-h1').textContent = all.length ? all.length.toLocaleString('en') + (all.length === 1 ? ' call' : ' calls, ranked by audio risk') : 'No calls yet';
-  $('calls-sub').textContent = all.length ? all.filter((c) => c.flagged).length + ' flagged for review' + (all.length > shown.length ? ' · showing the top ' + shown.length : '')
+  // The API returns recordings newest first. The sample has no recording or call ID.
+  const all = [...CALLS, ...LOCAL];
+  if (!recentFirst) all.sort((a, b) => b.mean - a.mean);
+  const shown = all.slice(0, 6);
+  $('call-sort').hidden = all.length < 2;
+  $('sort-risk').setAttribute('aria-pressed', String(!recentFirst));
+  $('sort-recent').setAttribute('aria-pressed', String(recentFirst));
+  const order = recentFirst ? ' calls, newest first' : ' calls, ranked by audio risk';
+  $('calls-h1').textContent = all.length ? all.length.toLocaleString('en') + (all.length === 1 ? ' call' : order) : 'No calls yet';
+  const limit = recentFirst ? ' · showing the latest ' : ' · showing the top ';
+  $('calls-sub').textContent = all.length ? all.filter((c) => c.flagged).length + ' flagged for review' + (all.length > shown.length ? limit + shown.length : '')
     : 'Finish a call and it shows up here, with its recording.';
   $('list').textContent = '';
   shown.forEach((c, i) => {
-    const b = band(c.mean), row = document.createElement('div');
+    const b = band(c.mean), row = document.createElement('button');
     row.className = 'ty-row' + (c === selected ? ' sel' : ''); row.style.setProperty('--tone', tone(b)); row.style.animationDelay = (i * 120) + 'ms';
     row.innerHTML = '<span class="ty-row-i">' + (i + 1) + '</span><span class="ty-row-n"></span><span class="ty-row-r">' + c.mean.toFixed(2) +
       '</span><span class="ty-row-bar"><i style="width:' + (c.mean * 100).toFixed(1) + '%"></i></span><span class="ty-row-d">' + (c.cause ? LABEL[c.cause] : '-') + '</span>';
@@ -230,6 +256,9 @@ function renderCalls() {
 function openDetail(c) {
   selected = c; const b = band(c.mean), player = $('player');
   $('dt-n').textContent = c.name; $('dt-r').style.setProperty('--tone', tone(b));
+  const effects = Array.isArray(c.rehearsal) ? c.rehearsal : [];
+  $('dt-rehearsal').hidden = !effects.length;
+  $('dt-rehearsal').title = effects.join(', ');
   $('dt-chip').textContent = c.flagged ? 'Needs review' : 'Looks fine'; $('dt-chip').style.setProperty('--tone', tone(c.flagged ? 'bad' : 'good'));
   $('dt-v').textContent = c.mean.toFixed(2); $('dt-b').textContent = b;
   $('dt-why').textContent = c.cause ? WHY[c.cause] : 'no audio problem stood out';
@@ -253,7 +282,7 @@ function openDetail(c) {
     li.onmouseenter = () => dot() && dot().classList.add('hot'); li.onmouseleave = () => dot() && dot().classList.remove('hot');
     if (c.audio) { li.classList.add('seek'); li.onclick = () => { player.currentTime = Math.max(0, d.t - 2); player.play(); }; }
     trail.append(li); });
-  if (!did.length) { const li = document.createElement('li'); li.textContent = 'Nothing: the audio never asked for it'; trail.append(li); }
+  if (!did.length) { const li = document.createElement('li'); li.textContent = 'No agent decisions'; trail.append(li); }
   $('dt-route').textContent = (c.flagged ? 'QA review. Kept out of training and evaluation sets.' : 'Nowhere special. Good enough for training and evaluation sets.') +
     (b !== 'good' || c.flagged ? ' Check the audio path first.' : ' If the call went wrong, look at prompts and tools.');
   $('detail').classList.add('on'); $('v-after').classList.add('open');
@@ -331,9 +360,17 @@ function onFloor(m) {
   } else if (m.ev === 'stop' && ag && ag.b == null) ag.b = t;
 }
 function floorBarge(outcome) {
-  const F = S.floor, t = callT(), you = F.you[F.you.length - 1], ag = F.agent[F.agent.length - 1];
-  if (outcome === 'interrupted' && ag && (ag.b == null || t - ag.b < 1)) { ag.cut = true; if (ag.b == null) ag.b = t; }
-  if (outcome === 'ignored' && you && you.held) you.ignored = true;
+  const F = S.floor, t = callT(), you = F.you.at(-1);
+  // Live transcripts arrive late. Match the reply that overlapped the start of speech.
+  const live = S.agent === 'live';
+  const ag = live && you ? F.agent.findLast((a) => a.a <= you.a && (a.b == null || a.b >= you.a)) : F.agent.at(-1);
+  if (outcome === 'interrupted' && ag && (live || ag.b == null || t - ag.b < 1)) {
+    ag.cut = true; if (ag.b == null) ag.b = t;
+  }
+  if (outcome === 'ignored' && you) {
+    you.ignored = true;
+    if (live) F.pending = null;
+  }
 }
 function renderRule() {
   const n = S.floor.rule, el = $('turns-rule'), vad = tuning.barge_from && tuning.barge_from !== 'flux';
@@ -367,14 +404,15 @@ function drawTurns() {
   // labels: newest first, the events before the timings; one that would sit on another is left out
   const labels = [], cw = small ? 5.7 : 8.9;
   const label = (text, at, y, cls, end, prio) => labels.push({ text, y, cls, end, prio, a: end ? at - text.length * cw : at, b: end ? at : at + text.length * cw, at });
-  if (dev) ['ms', 'vf'].forEach((m, i) => { S.vad[m] = S.vad[m].filter((v) => (v.b == null ? t : v.b) > t - span - 2);
+  ['ms', 'vf'].forEach((m, i) => { S.vad[m] = S.vad[m].filter((v) => (v.b == null ? t : v.b) > t - span - 2);
+    if (!dev) return;
     S.vad[m].forEach((v) => { const x1 = Math.max(-20, x(v.a)), w = Math.max(2, x(v.b == null ? t : v.b) - x1);
       out += '<rect class="vad ' + m + '" x="' + n(x1) + '" y="' + (G.v + i * G.vs) + '" width="' + n(w) + '" height="' + G.vh + '" rx="' + G.vh / 2 + '"/>'; }); });
   let open = null;                          // you paused: the agent is deciding whether you are done
   F.you.forEach((s) => {
     // between two words the bar runs on; after a second of nothing it ends at the last word
     const end = s.b != null ? Math.min(s.b, s.last + TAIL) : (t - s.last < 1.2 ? t : s.last + TAIL);
-    out += rect(s.a, Math.max(end, s.a), G.y, s.held ? 'held' : 'you');
+    out += rect(s.a, Math.max(end, s.a), G.y, s.held || s.ignored ? 'held' : 'you');
     if (s.ignored) label('ignored', x(s.a), G.ty, '', false, 2);
     if (s.b == null && !s.held && t - s.last >= 1.2) open = s.last + TAIL;
   });
@@ -383,6 +421,14 @@ function drawTurns() {
     out += rect(s.a, end, G.a, s.shield ? 'agent shield' : 'agent');
     if (s.from != null) { out += dots(s.from, s.a); label('waited ' + n(s.a - s.from) + ' s', x(s.a) - 6, G.ta, '', true, 1); }
     if (s.shield) label('cannot be interrupted', x(s.a), G.ta, 'main', false, 2);
+    // Speech that reached the mic but never opened a turn is an overlap.
+    // Only the bot can say that a proposed turn was actually ignored.
+    if (!s.cut && !s.shield && !S.sample && s.b != null && t - s.b > 1) {
+      const overlaps = (v) => Math.min(v.b ?? t, end) - Math.max(v.a, s.a) >= .5;
+      const heard = S.vad.vf.some(overlaps) || (s.voices && S.vad.ms.some(overlaps));
+      if (heard && !F.you.some((u) => u.a <= end && (u.b ?? t) >= s.a))
+        label('speech overlap', x(s.a), G.ta, 'main', false, 2);
+    }
     if (s.cut) { out += '<rect class="cut" x="' + n(x(end) - 1) + '" y="' + (G.a - 5) + '" width="3" height="' + (G.bar + 10) + '" rx="1.5"/>';
       label('cut off', x(end) + 8, G.ta, 'bad', false, 2); }
   });
@@ -429,9 +475,10 @@ function fit() { const f = $('fit');
 addEventListener('resize', fit); phone.addEventListener('change', fit); fit();
 
 // ---------------------------------------------------------------------------
-// 5. The call: mic and agent audio over WebRTC, messages on the data channel
+// 5. The call: WebRTC locally, WebSocket on the hosted demo
 // ---------------------------------------------------------------------------
 let pc = null, dc = null, mic = null, pingTimer = 0, endTimer = 0, timers = [];
+let stopSocketAudio = null;
 const saved = JSON.parse(localStorage.getItem('tyto-demo-settings') || '{}');
 const settings = { nudge_threshold: saved.nudge_threshold || 0.40, tyto_acts: saved.tyto_acts !== false, agent: saved.agent === 'live' ? 'live' : 'cascade' };
 
@@ -439,16 +486,84 @@ function setCallUi(state) {            // 'idle' | 'connecting' | 'live'
   $('b-call').disabled = state !== 'idle'; $('b-call').textContent = state === 'connecting' ? 'Connecting…' : 'Start call';
   $('b-sample').hidden = state !== 'idle'; $('b-hangup').hidden = state === 'idle';
 }
-function sendToBot(msg) { if (dc && dc.readyState === 'open') dc.send(JSON.stringify(msg)); }
+function channelOpen() { return dc?.readyState === 'open' || dc?.readyState === WebSocket.OPEN; }
+function sendToBot(msg) { if (channelOpen()) dc.send(JSON.stringify(msg)); }
 function fail(text) { hangUp(false); resetLive(); $('note').textContent = text; }
 
+// JSON controls share the socket with mono PCM16. The browser resamples the
+// microphone to 16 kHz. Pipecat sends the agent's voice at 24 kHz.
+async function startSocketCall(call) {
+  const capture = new AudioContext({ sampleRate: 16000 });
+  const playback = new AudioContext({ sampleRate: 24000 });
+  const sources = new Set();
+  let head = 0, tap;
+  function clearPlayback() {
+    for (const source of sources) source.stop();
+    sources.clear(); head = 0;
+  }
+  function play(data) {
+    const samples = new Int16Array(data);
+    const buffer = playback.createBuffer(1, samples.length, 24000);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; ++i) channel[i] = samples[i] / 32768;
+    const source = playback.createBufferSource();
+    source.buffer = buffer; source.connect(playback.destination);
+    sources.add(source); source.onended = () => sources.delete(source);
+    // Allow for network jitter at the start of each utterance.
+    if (head <= playback.currentTime) head = playback.currentTime + 0.06;
+    source.start(head); head += buffer.duration;
+  }
+  const deadline = setTimeout(() => fail('The agent took too long to connect. Try again.'), 60000);
+  stopSocketAudio = () => {
+    clearTimeout(deadline);
+    if (tap) { tap.port.close(); tap.disconnect(); }
+    clearPlayback(); capture.close(); playback.close();
+  };
+  await Promise.all([capture.resume(), playback.resume(), capture.audioWorklet.addModule('/web/mic.js')]);
+  if (S !== call) return;
+  tap = new AudioWorkletNode(capture, 'mic', { numberOfOutputs: 0 });
+  const params = new URLSearchParams({ agent: settings.agent, tyto_acts: settings.tyto_acts });
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(protocol + '//' + location.host + '/ws?' + params);
+  dc = socket;
+  socket.binaryType = 'arraybuffer';
+  tap.port.onmessage = ({ data }) => {
+    if (dc === socket && S.live && socket.readyState === WebSocket.OPEN) socket.send(data);
+  };
+  socket.onclose = () => {
+    if (dc === socket) fail(S.live ? 'Disconnected. Start a new call.' : 'Could not connect to the agent. Reload and try again.');
+  };
+  socket.onmessage = ({ data }) => {
+    if (dc !== socket) return;
+    if (data instanceof ArrayBuffer) return play(data);
+    const message = JSON.parse(data);
+    if (message.type === 'error') return fail(message.text || 'The agent is unavailable. Try again.');
+    if (message.type === 'clear') return clearPlayback();
+    if (message.type === 'status' && message.state === 'live' && !S.live) {
+      clearTimeout(deadline);
+      sendToBot({ type: 'settings', ...settings, rehearsal: inputMode });
+      capture.createMediaStreamSource(mic).connect(tap);
+      setCallUi('live');
+    }
+    handle(message);
+  };
+}
+
 async function startCall() {
-  stopSample(); resetLive(); clock0 = 0; clockOff = 0; setCallUi('connecting');
+  stopSample(); resetLive(); setDrawer(false); clock0 = 0; clockOff = 0; setCallUi('connecting');
+  const call = S;
   if (!$('v-after').hidden) show('live');
   try {
     // Tyto has to hear the raw room, so the browser's noise suppression and gain control stay off
-    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
-  } catch (e) { return fail('The microphone is blocked. Allow it for this page and start again.'); }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+    if (S !== call) return stream.getTracks().forEach((track) => track.stop());
+    mic = stream;
+  } catch (e) { if (S === call) fail('The microphone is blocked. Allow it for this page and start again.'); return; }
+  if (document.documentElement.dataset.transport === 'websocket') {
+    try { await startSocketCall(call); }
+    catch (e) { if (S === call) fail('Could not start the audio connection. Reload and try again.'); }
+    return;
+  }
   try {
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
     pc = new RTCPeerConnection({ iceServers: local ? [] : [{ urls: 'stun:stun.l.google.com:19302' }] });
@@ -458,7 +573,7 @@ async function startCall() {
     pc.onconnectionstatechange = () => { if (pc === conn && ['failed', 'closed'].includes(conn.connectionState)) onEnded({ text: 'Disconnected' }); };
     dc = pc.createDataChannel('demo', { ordered: true });
     dc.onopen = () => { pingTimer = setInterval(() => { if (dc && dc.readyState === 'open') dc.send('ping: ' + Date.now()); }, 1000);
-      sendToBot({ type: 'settings', ...settings }); };
+      sendToBot({ type: 'settings', ...settings, rehearsal: inputMode }); };
     dc.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch (err) { return; }
       if (m.type === 'signalling') { if (m.message && m.message.type === 'peerLeft') onEnded({ text: 'Call ended' }); return; }
       if (pc === conn) handle(m); };
@@ -469,7 +584,7 @@ async function startCall() {
       pc.addEventListener('icegatheringstatechange', () => { if (pc && pc.iceGatheringState === 'complete') { clearTimeout(t); done(); } });
     });
     const res = await fetch('/api/offer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type, request_data: { agent: settings.agent } }) });
+      body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type, request_data: { agent: settings.agent, tyto_acts: settings.tyto_acts } }) });
     if (!res.ok) throw new Error('offer refused: ' + res.status);
     await pc.setRemoteDescription(await res.json());
     setCallUi('live');
@@ -479,12 +594,14 @@ async function startCall() {
 // ask the bot to end the call: it saves the recording and answers "ended" with the call's id
 function requestHangUp() {
   if (timers.length) { stopSample(); resetLive(); setCallUi('idle'); return; }
-  if (dc && dc.readyState === 'open') { sendToBot({ type: 'hangup' }); $('b-hangup').disabled = true;
+  if (channelOpen() && (!stopSocketAudio || S.live)) { sendToBot({ type: 'hangup' }); $('b-hangup').disabled = true;
     endTimer = setTimeout(() => onEnded({ text: 'Call ended' }), 5000); }
-  else onEnded({ text: 'Call ended' });
+  else { hangUp(); resetLive(); }
 }
 function hangUp() {
+  inputMode = 'mic'; renderInput();
   clearInterval(pingTimer); clearTimeout(endTimer); $('b-hangup').disabled = false;
+  if (stopSocketAudio) { stopSocketAudio(); stopSocketAudio = null; }
   if (dc) { dc.onmessage = null; try { dc.close(); } catch (e) {} dc = null; }
   if (pc) { const old = pc; pc = null; old.onconnectionstatechange = null; try { old.close(); } catch (e) {} }
   if (mic) { mic.getTracks().forEach((t) => t.stop()); mic = null; }
@@ -494,12 +611,59 @@ $('b-call').onclick = startCall; $('b-hangup').onclick = requestHangUp; $('detai
 addEventListener('pagehide', () => sendToBot({ type: 'hangup' }));
 
 // settings drawer
+// Effects are per call and never stored. Number keys only work in a live call.
+let inputMode = 'mic';
+const effects = {
+  mic: ['Mic only', 'Use number keys during a live call to change the audio Tyto, the agent and the recording receive. Press 0 to clear.'],
+  voices: ['Voices', 'Adds two voices. Pause for a few seconds, then speak over them to test interruptions.'],
+  crowd: ['Crowd', 'Adds a crowd. Pause until risk reaches 0.40, then give a detail. Press 0 before confirming.'],
+  dropouts: ['Dropouts', 'Cuts gaps into your voice. Speak continuously for about ten seconds, then press 0 and repeat.'],
+  quiet: ['Quiet', 'Turns your mic down. Speak in full sentences for at least ten seconds, then press 0.'],
+};
+const inputButtons = Array.from($('effects').querySelectorAll('button'));
+function renderInput() {
+  for (const b of inputButtons) {
+    b.disabled = !!S.sample;
+    b.setAttribute('aria-pressed', String(b.dataset.mode === inputMode));
+  }
+  $('effect-hint').textContent = S.sample ? 'Rehearsal effects are available on live calls.' : effects[inputMode][1];
+  $('input-badge').hidden = inputMode === 'mic' || !!S.sample;
+  $('input-badge').textContent = 'Rehearsal · ' + effects[inputMode][0] + ' ×';
+}
+function selectInput(mode) {
+  if (S.sample) return;
+  if (channelOpen()) sendToBot({ type: 'settings', rehearsal: mode });
+  else { inputMode = mode; renderInput(); }
+}
+inputButtons.forEach((b) => { b.onclick = () => selectInput(b.dataset.mode); });
+$('input-badge').onclick = () => selectInput('mic');
+addEventListener('keydown', (e) => {
+  if (!S.live || S.sample || $('v-live').hidden || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+  if (e.target.matches('input, select, textarea, [contenteditable]')) return;
+  const button = inputButtons[e.key];
+  if (/^[0-4]$/.test(e.key) && button) selectInput(button.dataset.mode);
+});
+
 function syncSettings() { $('set-nudge').value = settings.nudge_threshold; $('set-nudge-v').textContent = (+settings.nudge_threshold).toFixed(2); $('set-acts').checked = !!settings.tyto_acts; }
 function saveSettings() { localStorage.setItem('tyto-demo-settings', JSON.stringify(settings)); sendToBot({ type: 'settings', ...settings }); syncSettings(); }
 $('set-nudge').oninput = (e) => { settings.nudge_threshold = +e.target.value; saveSettings(); };
-$('set-acts').onchange = (e) => { settings.tyto_acts = e.target.checked; saveSettings(); };
-$('b-settings').onclick = () => { const d = $('drawer'); d.hidden = !d.hidden; if (!d.hidden) $('dev').hidden = true; $('b-settings').classList.toggle('on', !d.hidden); $('b-settings').setAttribute('aria-expanded', String(!d.hidden)); };
-addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('drawer').hidden = true; $('b-settings').classList.remove('on'); if (selected) $('detail-x').click(); } });
+$('set-acts').onchange = $('k-acts').onchange = (e) => {
+  settings.tyto_acts = e.target.checked; saveSettings(); syncKnobs();
+  if (!S.sample) { clearTimeout(S.heroTimer); S.modes = []; renderForce(); restHero(); }
+};
+function setDrawer(open) {
+  $('drawer').hidden = !open;
+  $('b-settings').classList.toggle('on', open);
+  $('b-settings').setAttribute('aria-expanded', String(open));
+  if (open) showDev(false);
+}
+$('b-settings').onclick = () => setDrawer($('drawer').hidden);
+addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('drawer').hidden) { setDrawer(false); $('b-settings').focus(); }
+  else if (!$('dev').hidden) showDev(false);
+  else if (selected) $('detail-x').click();
+});
 
 // ---------------------------------------------------------------------------
 // 5b. Developer panel (press D): the pipeline's stack, its turn-taking knobs, and what
@@ -518,7 +682,7 @@ function syncKnobs() {
   $('k-clean').checked = !!tuning.clean; $('k-acts').checked = !!settings.tyto_acts;
   PICK.forEach((k) => { if (tuning[k]) $('k-' + k).value = tuning[k]; }); $('dev').style.setProperty('--thr', tuning.vad_threshold * 100 + '%');
   for (const k in tuning) { const by = $('k-' + k + '-by'); if (by) by.textContent = tunedBy[k] === 'tyto' ? 'Tyto' : ''; }
-  const real = !!(dc && dc.readyState === 'open');
+  const real = channelOpen();
   // a knob is live during a call, if this call's agent has it; the agent itself is picked between calls
   document.querySelectorAll('#dev input, #dev select').forEach((i) => { const k = i.id.slice(2);
     i.disabled = k === 'agent' ? real || !!timers.length : k === 'acts' ? false : !real || (!!controls && !controls.includes(k)); });
@@ -566,9 +730,8 @@ PICK.forEach((k) => { $('k-' + k).onchange = (e) => sendToBot({ type: 'tune', [k
 $('dev-tabs').onclick = (e) => { const pane = e.target.dataset.pane; if (!pane) return;
   document.querySelectorAll('#dev-tabs button').forEach((b) => b.classList.toggle('on', b === e.target));
   document.querySelectorAll('#dev > [data-pane]').forEach((el) => { el.hidden = el.dataset.pane !== pane; }); };
-$('k-acts').onchange = (e) => { settings.tyto_acts = e.target.checked; saveSettings(); syncKnobs(); };
 $('k-agent').onchange = (e) => { settings.agent = e.target.value; saveSettings(); };
-function showDev(on) { $('dev').hidden = !on; document.body.classList.toggle('dev', on); localStorage.setItem('tyto-demo-dev', on ? '1' : ''); if (on) { $('drawer').hidden = true; $('b-settings').classList.remove('on'); syncKnobs(); } }
+function showDev(on) { $('dev').hidden = !on; document.body.classList.toggle('dev', on); localStorage.setItem('tyto-demo-dev', on ? '1' : ''); if (on) { setDrawer(false); syncKnobs(); } }
 addEventListener('keydown', (e) => { const t = e.target, typing = t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type === 'text'));
   if ((e.key === 'd' || e.key === 'D') && !e.metaKey && !e.ctrlKey && !e.altKey && !typing) showDev($('dev').hidden); });
 if (new URLSearchParams(location.search).has('dev') || localStorage.getItem('tyto-demo-dev')) showDev(true);

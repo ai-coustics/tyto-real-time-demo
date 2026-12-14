@@ -37,14 +37,18 @@ from typing import Callable
 from .decision import (
     COMPOSITE_CLEAR,
     COMPOSITE_NUDGE,
+    NOISE_AGREE,
     NOISY_KEYS,
     NOISY_TRIP,
     NUDGE_THRESHOLD_DEFAULT,
     NUDGE_THRESHOLD_MAX,
     NUDGE_THRESHOLD_MIN,
+    THRESHOLDS,
+    WINDOW_SECONDS,
     EnvMonitor,
     Nudge,
     Scores,
+    busy_voices,
     pick_vad_profile,
     room_state_summary,
     strongest_cause,
@@ -67,6 +71,8 @@ LINE_TRIP = {"packet_loss": 0.45, "codec_degradation": 0.70}
 LINE_CLEAR = {"packet_loss": 0.30, "codec_degradation": 0.60}
 LINE_PERSIST = 2  # scores in a row before the line modes start: a loud second can lead once
 LINE_RELEASE = 5
+SEVERE_LOSS = 0.70
+SUSTAINED_LOSS_FLOOR = 0.60
 
 # The caller is asked once per problem. A problem that stays gets a reminder
 # after NUDGE_COOLDOWN; one that cleared and came back, after NUDGE_REARM. After
@@ -81,8 +87,7 @@ MAX_ASKS = 2
 # nothing about the caller's audio and is left out. It does not take much of the
 # agent: a window she talked through for 2 of its 5 seconds, with the caller's own
 # speech already out of it, reads risk 0.55-0.80 and packet loss up to 0.76 in a
-# silent room. The room itself is still heard: a window with noise or other
-# voices over the trip level is scored whoever is talking.
+# silent room. Other voices still count, as does noise without that loss signature.
 ECHO_SHARE = 0.3
 
 # A caller turn is not trusted when a window scored while they spoke was in the
@@ -175,6 +180,13 @@ class Tick:
     skipped: bool = False  # the agent's own echo: nothing was updated
 
 
+@dataclass(frozen=True)
+class Reading:
+    t: float
+    raw: Scores
+    caller_only: bool
+
+
 class TytoBrain:
     def __init__(
         self,
@@ -190,32 +202,19 @@ class TytoBrain:
         self._started = clock()
         self._monitor = EnvMonitor(min_persist=1, threshold=nudge_threshold)
         self._smoothed: Scores | None = None
-        # room modes
-        self._profile = "eager"
-        self._fast_end = False  # the caller's turn ends on their own voice (busy room)
-        self._calm = 0  # scores in a row that would pick "eager"
-        # line modes
-        self._line_bad = False
-        self._line_hot = 0
+        # Short-lived evidence, never audio or transcripts. Do not let a gap
+        # in scoring stretch five readings across an entire conversation.
+        self._recent: deque[Reading] = deque(maxlen=5)
+        self._background_cut: float | None = None
+        self._acting = True
         self._heard = False  # the caller has said something on this call
-        self._line_calm = 0
-        # notes for the agent
-        self._room_key: str | None = None
-        self._room = ""
-        self._room_clear = 0
-        self._noted: set[str] = set()  # causes the agent has been told about
-        # asking the caller
+        self._reset_modes()
+        # Per-call limits survive switching to watch-only and back.
         self._last_nudge: float | None = None
         self._cleared_since_nudge = False
         self._asks = 0
         self._channel_offered = False
-        self._voice: deque[tuple[float, float]] = deque(maxlen=QUIET_WINDOWS)  # (loudness, reverb) while they spoke
         self._asked_voice: set[str] = set()
-        # trusting the caller's turns
-        self._turn_open = False
-        self._turn_bad = 0.0  # worst risk scored while they spoke
-        self._turn_cleaned = True  # every bad window of the turn was a room problem, with cleaning on
-        self._last_turn = "trust"
         self._repeats = 0
         self._tainted = False  # a detail was taken on a turn that was not trusted
         self._holds = 0
@@ -223,6 +222,41 @@ class TytoBrain:
         self.risks: list[float] = []
         self.causes: Counter[str] = Counter()
         self.log: list[dict] = []
+
+    def _reset_modes(self) -> None:
+        # room modes
+        self._profile = "eager"
+        self._fast_end = False  # the caller's turn ends on their own voice (busy room)
+        self._calm = 0  # scores in a row that would pick "eager"
+        # line modes
+        self._line_bad = False
+        self._line_hot = 0
+        self._line_calm = 0
+        # notes for the agent
+        self._room_key: str | None = None
+        self._room = ""
+        self._room_clear = 0
+        self._noted: set[str] = set()  # causes the agent has been told about
+        # asking the caller
+        self._voice: deque[tuple[float, float]] = deque(maxlen=QUIET_WINDOWS)  # (loudness, reverb) while they spoke
+        # trusting the caller's turns
+        self._turn_open = False
+        self._turn_bad = 0.0  # worst risk scored while they spoke
+        self._turn_loss = 0.0
+        self._turn_cleaned = True  # every bad window of the turn was a room problem, with cleaning on
+        self._last_turn = "trust"
+
+    @property
+    def acting(self) -> bool:
+        return self._acting
+
+    @acting.setter
+    def acting(self, on: bool) -> None:
+        if self._acting and not on:
+            # The bot resets its knobs. Re-evaluate from the current scores when
+            # switched back on, even if the room never went quiet in between.
+            self._reset_modes()
+        self._acting = on
 
     @property
     def nudge_threshold(self) -> float:
@@ -236,16 +270,53 @@ class TytoBrain:
     def line_bad(self) -> bool:
         return self._line_bad
 
+    def _expire(self, now: float) -> None:
+        while self._recent and now - self._recent[0].t >= WINDOW_SECONDS:
+            self._recent.popleft()
+        if self._background_cut is not None and now - self._background_cut >= WINDOW_SECONDS:
+            self._background_cut = None
+
+    def interruption(self, *, background_only: bool) -> bool:
+        """Remember an actual cut with multi-speaker activity but no focused voice.
+
+        A cut alone does not prove who spoke. Require separate Tyto evidence.
+        Scores that arrive just after the cut can still influence the next decision.
+        """
+        now = self._clock()
+        self._expire(now)
+        self._background_cut = now if background_only else None
+        return background_only and self._voices_recur()
+
+    def _voices_recur(self) -> bool:
+        return sum(r.raw.interfering_speech > THRESHOLDS["interfering_speech"][1] for r in self._recent) >= 2
+
+    def _sustained_loss(self) -> bool:
+        # A short dropout can be over before smoothed risk crosses 0.40.
+        # Require three adjacent caller readings without substantial agent echo.
+        last = list(self._recent)[-3:]
+        return (
+            len(last) == 3 and last[-1].t - last[0].t <= 2.5
+            and all(r.caller_only and r.raw.packet_loss >= SUSTAINED_LOSS_FLOOR for r in last)
+            and statistics.median(r.raw.packet_loss for r in last) >= SEVERE_LOSS
+            and any(r.raw.risk_score >= COMPOSITE_CLEAR for r in last)
+        )
+
     # -- one Tyto score ----------------------------------------------------------- #
 
     def on_scores(self, raw: Scores, *, agent_share: float = 0.0, caller_spoke: bool = False) -> Tick:
         """``agent_share`` is how much of the scored window the agent talked through;
         ``caller_spoke`` whether the caller had the floor since the last score."""
         self._heard = self._heard or caller_spoke
-        room = max(raw.noise, raw.interfering_speech) >= NOISY_TRIP
+        room = raw.interfering_speech >= NOISY_TRIP or (
+            raw.noise >= NOISY_TRIP and raw.packet_loss < LINE_TRIP["packet_loss"]
+        )
         if agent_share >= ECHO_SHARE and not caller_spoke and not room:
             return Tick(scores=self._smoothed or _CALM, room=self._room, profile=self._profile, skipped=True)
 
+        now = self._clock()
+        self._expire(now)
+        caller_only = caller_spoke and agent_share < ECHO_SHARE
+        self._recent.append(Reading(now, raw, caller_only))
         # The average starts from silence, so the very first score cannot act on
         # its own either: Tyto 1.2 throws single-second spikes on calm audio.
         scores = self._smoothed = raw.ema(self._smoothed or _CALM)
@@ -254,22 +325,32 @@ class TytoBrain:
         if cause:
             self.causes[cause["key"]] += 1
         tick = Tick(scores=scores, room=self._room, profile=self._profile)
+        if not self.acting:
+            return tick
 
+        loss = bool(cause and cause["key"] == "packet_loss" and self._sustained_loss())
+        if loss:
+            self._turn_loss = max(self._turn_loss, scores.packet_loss)
+            self._turn_cleaned = False
         if (self._turn_open or caller_spoke) and raw.risk_score >= TURN_BAD_RISK and scores.risk_score >= TURN_AGREE:
             self._turn_bad = max(self._turn_bad, raw.risk_score)
             turn_was_bad = True
         else:
             turn_was_bad = False
 
-        self._note_the_room(tick, cause)
-        self._room_modes(tick)
-        self._line_modes(tick, cause)
+        # Echo can look like loss even with a little caller speech in the mix.
+        # These windows can still tell us about the room.
+        overlap = agent_share >= ECHO_SHARE
+        if not (overlap and cause and cause["key"] in LINE_TRIP):
+            self._note_the_room(tick, cause)
+        self._line_modes(tick, cause if not overlap else None, loss)
+        self._room_modes(tick, raw)
         if turn_was_bad:
             # what hit this second, not the average: one dropout is enough to lose a word
             hit = strongest_cause(raw)
             if not (self._profile == "patient" and not self._line_bad and hit and hit["key"] in NOISY_KEYS):
                 self._turn_cleaned = False
-        self._ask(tick, raw, caller_spoke)
+        self._ask(tick, raw, caller_only, overlap)
         for decision in tick.decisions:
             self._record(decision)
         return tick
@@ -295,33 +376,42 @@ class TytoBrain:
                     tick.notes.append(self._room)
         tick.room = self._room
 
-    def _room_modes(self, tick: Tick) -> None:
+    def _room_modes(self, tick: Tick, raw: Scores) -> None:
         # Busy room: at once. Quiet again: after a calm stretch.
         scores = tick.scores
         first = len(tick.decisions)
-        wanted = pick_vad_profile(scores)
-        calm = all(getattr(scores, k) < PATIENT_CLEAR for k in NOISY_KEYS)
+        # Residual risk from an earlier echo plus a fan can look like a noisy
+        # room. Require agreement now and in another recent reading.
+        noisy = [r for r in self._recent if r.raw.noise >= NOISY_TRIP and r.raw.risk_score >= NOISE_AGREE]
+        confirmed = len(noisy) >= 2 and noisy[-1] is self._recent[-1]
+        # A cut, or room noise plus elevated raw risk, supports weaker voices.
+        # Neither can activate the mode on its own.
+        cut = self._background_cut is not None and self._voices_recur()
+        mixed = (scores.noise >= THRESHOLDS["interfering_speech"][1]
+                 and sum(r.raw.risk_score >= NOISE_AGREE for r in self._recent) >= 2)
+        voices = busy_voices(scores, corroborated=cut or mixed)
+        wanted = pick_vad_profile(scores, noise_confirmed=confirmed, corroborated=cut or mixed)
+        calm = all(getattr(scores, k) < PATIENT_CLEAR and getattr(raw, k) < NOISY_TRIP for k in NOISY_KEYS)
         self._calm = self._calm + 1 if calm else 0
         if wanted == "patient" and self._profile == "eager":
             self._profile, tick.profile_changed = "patient", True
-            tick.notes.append(PATIENT_NOTE)
-            top = max(NOISY_KEYS, key=lambda k: getattr(scores, k))
+            top = "interfering_speech" if voices else "noise"
             what = f"{ROOM_WORDS[top]} around you ({getattr(scores, top):.2f})"
-            tick.decisions += [
-                Decision("clean", "Clean your audio", f"{what}: {self._hears} now hears your voice only.", on=True),
-                Decision("barge_in", "Ignore background speech", f"{what}: a few words behind you no longer stop the agent.", on=True),
-            ]
+            if voices and cut:
+                what = f"Other voices ({scores.interfering_speech:.2f}) during a cut-off reply"
+            tick.decisions.append(Decision("clean", "Clean your audio", f"{what}, so {self._hears} now hears filtered audio.", on=True))
+            if self._turn_knobs:
+                tick.notes.append(PATIENT_NOTE)
+                tick.decisions.append(Decision("barge_in", "Ignore background speech", f"{what}. A few words behind you no longer stop the agent.", on=True))
         elif self._profile == "patient" and self._calm >= PATIENT_RELEASE:
             self._profile, tick.profile_changed = "eager", True
-            tick.decisions += [
-                Decision("clean", "Back to your raw audio", "The room is quiet again.", on=False),
-                Decision("barge_in", "Any speech interrupts again", "The room is quiet again.", on=False),
-            ]
+            tick.decisions.append(Decision("clean", "Back to your raw audio", "The room is quiet again.", on=False))
+            if self._turn_knobs:
+                tick.decisions.append(Decision("barge_in", "Any speech interrupts again", "The room is quiet again.", on=False))
         tick.profile = self._profile
         # Other voices keep a turn open after the caller has stopped: Flux hears
         # speech and waits. So the turn ends when the caller's own voice stops (VAD
         # Voice Focus). Not on a line that drops out, where a gap is not an end.
-        voices = scores.interfering_speech >= NOISY_TRIP
         if self._turn_knobs and self._profile == "patient" and voices and not self._line_bad and not self._fast_end:
             self._fast_end = True
             # Listed before the two above, so the barge-in gate stays the headline.
@@ -334,7 +424,7 @@ class TytoBrain:
             why = "The line is dropping out: a gap is not the end of your turn." if self._line_bad else "The room is quiet again."
             tick.decisions.append(Decision("turn_end", "Normal end of turn", why, on=False))
 
-    def _line_modes(self, tick: Tick, cause: dict | None) -> None:
+    def _line_modes(self, tick: Tick, cause: dict | None, loss: bool) -> None:
         # The line has to be the strongest cause: a loud event in a noisy room
         # pushes packet loss over the trip level for a few seconds too.
         scores = tick.scores
@@ -346,8 +436,10 @@ class TytoBrain:
         calm = all(getattr(scores, k) < v for k, v in LINE_CLEAR.items())
         self._line_calm = self._line_calm + 1 if calm else 0
         self._line_hot = self._line_hot + 1 if tripped else 0
-        if self._line_hot >= LINE_PERSIST and not self._line_bad:
+        if (loss or self._line_hot >= LINE_PERSIST) and not self._line_bad:
             self._line_bad = True
+            if not self._turn_knobs:
+                return
             tick.notes.append(BRIEF_NOTE)
             what = f"The line is dropping out ({scores.packet_loss:.2f})"
             tick.decisions += [
@@ -356,51 +448,54 @@ class TytoBrain:
             ]
         elif self._line_bad and self._line_calm >= LINE_RELEASE:
             self._line_bad = False
+            if not self._turn_knobs:
+                return
             tick.notes.append(STABLE_NOTE)
             tick.decisions += [
                 Decision("brief", "Normal speaking pace", "The line is stable again.", on=False),
                 Decision("wait", "Normal reply timing", "The line is stable again.", on=False),
             ]
 
-    def _ask(self, tick: Tick, raw: Scores, caller_spoke: bool) -> None:
+    def _ask(self, tick: Tick, raw: Scores, caller_only: bool, overlap: bool) -> None:
         scores = tick.scores
         if scores.risk_score < COMPOSITE_CLEAR:
             self._cleared_since_nudge = True
         if self._channel_offered:
             return
-        # The gate is decision.py's, the pacing is ours.
-        nudge = self._monitor.evaluate(scores)
-        if nudge and self._may_ask():
-            if self._asks >= MAX_ASKS:
-                self._channel_offered = True
-                tick.notes.append(CHANNEL_NOTE)
-                tick.decisions.append(
-                    Decision("channel", "Offer another channel", f"Asking {self._asks} times did not help: a text link or a callback instead.", say=CHANNEL_LINE)
-                )
-            else:
-                tick.nudge = nudge
-                tick.decisions.append(
-                    Decision("ask", "Ask you to fix it", f"{nudge.label} is {nudge.value:.2f}: the one thing you can change.", say=nudge.text)
-                )
-            self._asked()
-            if nudge.key == "speaker_reverb":
-                self._asked_voice.add("closer")
-            return
-        # How the caller's own voice arrives does not move the risk score much,
-        # so it has its own rule: a run of windows in which they spoke.
-        if caller_spoke and raw.speaker_loudness > QUIET_FLOOR:
+        # Distance and level need a fresh caller sample. Do not act on a
+        # stale median just because the ask cooldown ended during silence.
+        fresh = caller_only and raw.speaker_loudness > QUIET_FLOOR
+        if fresh:
             self._voice.append((raw.speaker_loudness, raw.speaker_reverb))
-        if len(self._voice) < QUIET_WINDOWS or not self._may_ask():
+        nudge = self._monitor.evaluate(scores)
+        if nudge and nudge.key == "packet_loss" and (overlap or not self._heard):
             return
-        loud = statistics.median(v[0] for v in self._voice)
-        reverb = statistics.median(v[1] for v in self._voice)
-        if reverb >= FAR_ABOVE and "closer" not in self._asked_voice:
-            decision = Decision("closer", "Ask you to come closer", f"You sound far from the microphone (reverb {reverb:.2f}).", say=COME_CLOSER_LINE)
-        elif loud < QUIET_BELOW and "speak_up" not in self._asked_voice:
-            decision = Decision("speak_up", "Ask you to speak up", f"Your voice is very quiet on the line ({loud:.2f}).", say=SPEAK_UP_LINE)
+        if not self._may_ask():
+            return
+        if nudge:
+            decision = Decision("ask", "Ask you to fix it", f"{nudge.label} is {nudge.value:.2f}.", say=nudge.text)
+        elif fresh and len(self._voice) == QUIET_WINDOWS:
+            loud = statistics.median(v[0] for v in self._voice)
+            reverb = statistics.median(v[1] for v in self._voice)
+            if reverb >= FAR_ABOVE and "closer" not in self._asked_voice:
+                decision = Decision("closer", "Ask you to come closer", f"You sound far from the microphone (reverb {reverb:.2f}).", say=COME_CLOSER_LINE)
+            elif loud < QUIET_BELOW and "speak_up" not in self._asked_voice:
+                decision = Decision("speak_up", "Ask you to speak up", f"Your voice is very quiet on the line ({loud:.2f}).", say=SPEAK_UP_LINE)
+            else:
+                return
         else:
             return
-        self._asked_voice.add(decision.key)
+
+        if self._asks >= MAX_ASKS:
+            self._channel_offered = True
+            tick.notes.append(CHANNEL_NOTE)
+            decision = Decision("channel", "Offer another channel", "Two requests did not help. Offer a text link or callback.", say=CHANNEL_LINE)
+        elif nudge:
+            tick.nudge = nudge
+            if nudge.key == "speaker_reverb":
+                self._asked_voice.add("closer")
+        else:
+            self._asked_voice.add(decision.key)
         tick.decisions.append(decision)
         self._asked()
 
@@ -419,7 +514,8 @@ class TytoBrain:
 
     def turn_started(self) -> None:
         self._heard = True
-        self._turn_open, self._turn_bad, self._turn_cleaned = True, 0.0, True
+        self._turn_loss = 0.0
+        self._turn_open, self._turn_bad, self._turn_cleaned = self.acting, 0.0, True
 
     def turn_stopped(self) -> Decision | None:
         """How far to trust what the caller just said: None means as heard.
@@ -430,21 +526,23 @@ class TytoBrain:
         but only after the agent has read it back.
         """
         risk, self._turn_open, self._turn_bad = self._turn_bad, False, 0.0
+        loss, self._turn_loss = self._turn_loss, 0.0
         cleaned, self._turn_cleaned = self._turn_cleaned, True
-        if not risk:
+        if not (risk or loss):
             self._last_turn = "trust"
             return None
         self._tainted = True
+        reason = f"Packet loss reached {loss:.2f}" if loss else f"Risk was {risk:.2f}"
         if cleaned:
             self._last_turn = "confirm"
             decision = Decision("confirm", "Read it back first", f"Risk was {risk:.2f} while you spoke, on cleaned audio: the agent confirms before acting.")
         elif self._last_turn != "repeat" and self._repeats < MAX_REPEATS:
             self._repeats += 1
             self._last_turn = "repeat"
-            decision = Decision("repeat", "Ask you to repeat", f"Risk was {risk:.2f} while you spoke: the transcript is not used.")
+            decision = Decision("repeat", "Ask you to repeat", f"{reason} while you spoke. The agent asks again.")
         else:
             self._last_turn = "confirm"
-            decision = Decision("confirm", "Read it back first", f"Risk was {risk:.2f} while you spoke: the agent confirms before acting.")
+            decision = Decision("confirm", "Read it back first", f"{reason} while you spoke. The agent confirms before acting.")
         self._record(decision)
         return decision
 
@@ -454,6 +552,8 @@ class TytoBrain:
         ``ok``; ``hold``: read the details back and try again; ``link``: stop
         trying by voice and finish over another channel.
         """
+        if not self.acting:
+            return "ok", None
         risk = self._smoothed.risk_score if self._smoothed else 0.0
         if risk >= HOLD_RISK:
             reason = f"risk is {risk:.2f}"

@@ -1,4 +1,4 @@
-"""Two ai-coustics voice activity detectors on the caller's raw microphone.
+"""Two ai-coustics voice activity detectors on the incoming audio.
 
 ``VoiceTap`` sits right after ``transport.input()`` and runs both dedicated VAD
 models on every block of microphone audio:
@@ -20,6 +20,7 @@ strategy (``BargeInStrategy.source``) and the transcriber's end of turn
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -71,6 +72,7 @@ class VoiceTap(FrameProcessor):
         self._gates = {model: Gate() for model in MODELS}
         self._peak = dict.fromkeys(MODELS, 0.0)  # highest probability since the last ``vadp``
         self._heard = dict.fromkeys(MODELS, False)  # a voice since the last take()
+        self._last_stop = dict.fromkeys(MODELS, -float("inf"))
         self._since_level = 0.0
         self._audio = b""
         self._rate = 0
@@ -85,6 +87,14 @@ class VoiceTap(FrameProcessor):
         """Whether this VAD heard a voice since the last call."""
         heard, self._heard[model] = self._heard[model], self._gates[model].on
         return heard
+
+    def background_only(self) -> bool:
+        """Allow a short delay between speech and a Flux interruption proposal."""
+        if not all(model in self._vads for model in MODELS):
+            return False
+        now = time.monotonic()
+        active = {k: gate.on or now - self._last_stop[k] < 0.6 for k, gate in self._gates.items()}
+        return active["ms"] and not active["vf"]
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -111,6 +121,8 @@ class VoiceTap(FrameProcessor):
                 )
                 if change:
                     self._heard[model] = True
+                elif change is False:
+                    self._last_stop[model] = time.monotonic()
                 if change is not None:
                     self._send({"type": "vad", "model": model, "on": change})
                     await self.push_frame(VoiceFrame(model=model, on=change))

@@ -5,13 +5,32 @@ Written 2026-12-13 for the next agent picking this up. Read this, then `README.m
 
 ## State
 
-- Work on branch `ver/pipecat-film-demo`. All work up to 2026-12-13 is committed on
-  it, locally only: the branch has no upstream and nothing is pushed.
+- `tyto-demo-proposal` is the temporary public branch for the rehearsal changes
+  and [Modal staging](https://ai-coustics-tyto-demo--tyto-demo-stg.modal.run/).
+  The source branch `ver/pipecat-film-demo` stays local.
 - `backup/pipecat-film-demo-2026-12-13` is a restore point at commit `98fdce6`. Leave
   it where it is and do not work on it.
-- The owner wants these experiments kept local. Never push or open a PR unless asked,
-  and commit only when asked.
-- `.venv/bin/python -m pytest`: 88 passed.
+- Commit, push or open a PR only when asked. Deploy this version only to
+  `tyto-demo-stg` in the `tyto-demo` environment. See README for the checks.
+- `.venv/bin/python -m pytest` passed 120 tests.
+
+## Live rehearsal, December 13
+
+- Use Cascaded. In **Settings > Rehearsal input** select the mic or an effect.
+  During the call use **1** for voices, **2** for a crowd, **3** for dropouts,
+  **4** for quiet and **0** to go back to the mic. The effects change the audio
+  before scoring and recording. See `DEMO.md` for timing and recovery.
+- Tyto 1.2 is unchanged. The policy keeps up to five seconds of recent readings
+  and interruption evidence per call. Watch-only still scores without logging
+  decisions. Turning actions back on rechecks the room on the next reading.
+- On the regression set below, both replay methods produced no actions in the
+  ten quiet calls, including `-172339` and `-180545`. The four busy calls started
+  cleaning at 19, 15, 20 and 19 seconds. The previous range was 17 to 44 seconds.
+  The supporting metric now hides 0.03 below the ask threshold.
+- Scripted WebRTC calls checked both stacks. The clean card update went through,
+  the cafe activated cleaning, and the dropout card was held then updated.
+  Checked switching effects and turning actions back on in Chrome with a WAV mic.
+  Interruption attribution is an estimate. Test with the actual room and speakers.
 
 ## Run
 
@@ -26,8 +45,8 @@ the developer panel. The browser caches `app.js` and `app.css`: hard-reload afte
 
 ## What this is
 
-A voice agent in the browser while Tyto 1.2 (ai-coustics) scores the caller's raw
-microphone every second, and the agent visibly acts on the scores. Two agents, picked
+A voice agent in the browser while Tyto 1.2 (ai-coustics) scores the incoming
+audio every second, and the agent visibly acts on the scores. Two agents, picked
 per call in the developer panel's Stack tab:
 
 - Cascaded (default): Deepgram Flux, OpenAI `gpt-5.4-mini`, Deepgram Aura-2.
@@ -67,20 +86,11 @@ pipeline and carries each decision out. `web/app.js` only draws what the bot sen
 
 ## Not verified, and known gaps
 
-- Nothing since step 2 was checked on a real microphone and speakers by me: only
-  scripted callers, replays of recordings and injected scores in the page. The owner
-  tests by ear and reports back.
+- The live room, physical microphone and speakers still need a sound check.
 - Speech to speech: the greeting is lost if the caller speaks in the first second.
   The model's transcript stamps run about 0.5 s late (`STAMP_LAG`).
 - `tyto_demo/live.py`, `RollingTytoObserver` in `bot.py` and `tyto_demo/clean.py` rely
   on private names of Pipecat 1.16.0. Pin the version.
-- The supporting metric uses a strict cut at the threshold, so it can come and go when
-  the score sits right on it. No hysteresis yet.
-- Recording `20261211-180545` (clean call) still gets clean and barge-in at 41 s from a
-  noise reading while the agent talks: the "noisy room is scored whoever talks" rule
-  lets an echo window with noise 0.45 or more through.
-- Recording `20261211-172339` still gets clean, barge-in and one ask at 23 s; its median
-  raw risk is 0.29, so it was left alone.
 - Reply latency in the panel now counts from VAD Voice Focus going quiet, so cascaded
   totals read 0.3 to 0.5 s higher than before 2026-12-11.
 - The score is centred in the call column, not the whole screen. The owner has not
@@ -95,15 +105,15 @@ Copied from a session scratchpad so they survive. All run from the repo root.
 | Tool | Use |
 | --- | --- |
 | `tools/caller.py <scenario> [-q] [--live] [--settings JSON] [--tune JSON]` | A scripted caller over WebRTC against the running bot. Prints the bot's messages with call time. Scenarios: `card`, `cardhold` (line drops while digits are given), `cafe` (voices under the call), `bursts`, `late`, `noise`, `quiet`, `reverb`, `dropouts`, more in the file |
-| `tools/replay.py [-v] recordings/*.wav` | Replays recordings through `TytoBrain` offline. Use `FIRST=8`. The fastest way to judge a policy change against real calls |
+| `tools/replay.py [-v] [--vf] recordings/*.wav` | Replays scores offline from 8 seconds. Caller speech uses an energy estimate or Voice Focus with `--vf`. Replays lack live turn and interruption events |
 | `tools/score.py a.wav` | Raw Tyto scores of a wav, per second |
 | `tools/vf.py recordings/a.wav` | Whether VAD Voice Focus fires while the agent talks |
 | `tools/cdp.py '[steps]'` | Drives the page in headless Chrome over CDP for screenshots |
 
 - Several scenarios need the Tyto demo clips of the post-call analysis repo
   (`TYTO_DEMO_CLIPS`, default `~/code/tyto-post-call-analysis/assets/demo`).
-- `recordings/` is gitignored: about 90 real calls, left channel the caller's raw mic,
-  right channel the agent. The clean quiet-room calls used as the regression set are
+- `recordings/` is gitignored. The left channel holds incoming audio, including any
+  effects, and the right holds the agent. The quiet-room calls used as the regression set are
   `20261211-1716*` to `-1723*`, `-174118`, `-180545`; busy-room calls are `-174211`,
   `-174442`, `-180725`, `-180911`.
 - Headless Chrome with a wav as the mic: `--headless=new --remote-debugging-port=9333
@@ -114,9 +124,9 @@ Copied from a session scratchpad so they survive. All run from the repo root.
 
 ## How to change the policy safely
 
-1. Change the constant or rule in `tyto_demo/brain.py` or `tyto_demo/decision.py`.
-2. `tools/replay.py` on the clean set (expect no decisions) and the busy-room set
-   (expect clean and barge-in at about 17 to 21 s).
+1. Run `tools/replay.py` on the clean and busy-room sets before the change.
+2. Change the rule, then replay the same files. Expect no decisions on the clean set
+   and cleaning and barge-in protection at about 15 to 20 s on the busy-room set.
 3. `pytest`, and add a test for the rule.
 4. Restart the bot, then `tools/caller.py card -q`, `cafe -q`, `cardhold -q`, and the
    same with `--live`.

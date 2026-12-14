@@ -21,9 +21,9 @@ def new_call_id() -> str:
     return f"{datetime.now():%Y%m%d-%H%M%S}"
 
 
-def save_audio(call_id: str, audio: bytes, sample_rate: int, num_channels: int) -> Path:
-    RECORDINGS.mkdir(exist_ok=True)
-    path = RECORDINGS / f"{call_id}.wav"
+def save_audio(call_id: str, audio: bytes, sample_rate: int, num_channels: int, *, directory: Path = RECORDINGS) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{call_id}.wav"
     with wave.open(str(path), "wb") as f:
         f.setnchannels(num_channels)
         f.setsampwidth(2)
@@ -32,10 +32,10 @@ def save_audio(call_id: str, audio: bytes, sample_rate: int, num_channels: int) 
     return path
 
 
-def save_call(call_id: str, *, times: list[float], risks: list[float], summary: dict, duration: float) -> Path:
+def save_call(call_id: str, *, directory: Path = RECORDINGS, times: list[float], risks: list[float], summary: dict, duration: float) -> Path:
     """``times[i]`` is the second of caller audio at which ``risks[i]`` was scored."""
-    RECORDINGS.mkdir(exist_ok=True)
-    path = RECORDINGS / f"{call_id}.json"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{call_id}.json"
     path.write_text(
         json.dumps(
             {
@@ -51,10 +51,10 @@ def save_call(call_id: str, *, times: list[float], risks: list[float], summary: 
     return path
 
 
-def list_calls() -> list[dict]:
+def list_calls(directory: Path = RECORDINGS) -> list[dict]:
     """Every saved call, newest first. ``audio`` is set when the recording exists."""
     calls = []
-    for path in sorted(RECORDINGS.glob("*.json"), reverse=True)[:MAX_CALLS]:
+    for path in sorted(directory.glob("*.json"), reverse=True)[:MAX_CALLS]:
         if not CALL_ID.match(path.stem):
             continue
         try:
@@ -66,9 +66,9 @@ def list_calls() -> list[dict]:
     return calls
 
 
-def audio_path(call_id: str) -> Path | None:
+def audio_path(call_id: str, directory: Path = RECORDINGS) -> Path | None:
     """The recording of a call, or None. The id is validated, so it cannot escape the folder."""
     if not CALL_ID.match(call_id):
         return None
-    path = RECORDINGS / f"{call_id}.wav"
+    path = directory / f"{call_id}.wav"
     return path if path.exists() else None

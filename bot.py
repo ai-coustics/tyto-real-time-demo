@@ -5,7 +5,7 @@ The cascaded agent, the default:
     browser mic ─ WebRTC ─> [Quail] Flux (STT, turns) ─> barge-in ─> trust ─> gpt-5.4-mini ─> Aura-2 ─ WebRTC ─> browser
                     │           ▲                           ▲          ▲      ▲  update_card    ▲
                     │           │ clean, wait               │ words    │      │ notes, hold     │ pace, asks
-                    └─> Tyto 1.2 scores the raw mic every second ─> TytoBrain (tyto_demo/brain.py)
+                    └─> Tyto 1.2 scores the input every second ─> TytoBrain (tyto_demo/brain.py)
 
 The speech-to-speech agent, picked per call in the developer panel (the page sends
 ``agent: "live"`` with its offer). One model listens and speaks, and owns the turns:
@@ -15,8 +15,8 @@ The speech-to-speech agent, picked per call in the developer panel (the page sen
                     │           │ clean  │ notes, asks, hold
                     └─> Tyto 1.2 ─> TytoBrain
 
-Tyto never touches the audio or the words. It scores the caller's raw microphone
-and the policy in ``brain.py`` turns each score into decisions; this file carries
+Tyto scores the incoming microphone audio, including any optional rehearsal effects.
+The policy in ``brain.py`` turns each score into decisions. This file carries
 them out on the pipeline. The full list is at the top of ``brain.py``.
 
 The browser page (web/) is a thin client. Everything it shows arrives as JSON on
@@ -52,7 +52,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregatorParams,
 )
 from pipecat.processors.audio.audio_buffer_processor import AudioBufferProcessor
-from pipecat.runner.types import RunnerArguments
+from pipecat.runner.types import RunnerArguments, WebSocketRunnerArguments
 from pipecat.runner.utils import create_transport
 from pipecat.services.deepgram.flux.stt_base import DeepgramFluxSTTSettings
 from pipecat.services.deepgram.tts import DeepgramTTSService, DeepgramTTSSettings
@@ -77,6 +77,7 @@ from tyto_demo.prompts import (
     SYSTEM_INSTRUCTION,
     UPDATE_CARD,
 )
+from tyto_demo.rehearsal import RehearsalInput
 from tyto_demo.screen import SECONDS_PER_CHAR, AgentLine, ServiceTimes
 from tyto_demo.trust import TrustGate
 from tyto_demo.voice import MODELS as VAD_MODELS
@@ -168,23 +169,33 @@ class RollingTytoObserver(AICTytoObserver):
         self._next_analysis_secs = FIRST_SCORE_SECONDS
 
 
-async def bot(runner_args: RunnerArguments):
+async def bot(runner_args: RunnerArguments, *, recordings: Path = history.RECORDINGS):
     key = os.environ.get("AIC_SDK_LICENSE", "").strip()
     if not key:
         raise RuntimeError("Set AIC_SDK_LICENSE in .env.local and restart the bot")
 
-    transport = await create_transport(
-        runner_args,
-        {"webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True)},
-    )
-    connection = runner_args.webrtc_connection
+    rehearsal = RehearsalInput()
+    audio = dict(audio_in_enabled=True, audio_out_enabled=True, audio_in_filter=rehearsal)
+    hosted = isinstance(runner_args, WebSocketRunnerArguments)
+    if hosted:
+        from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
+        from tyto_demo.socket_audio import BrowserAudio
+
+        serializer = BrowserAudio(lambda message: on_app_message(transport, message, None))
+        params = {"websocket": lambda: FastAPIWebsocketParams(**audio, serializer=serializer)}
+        events = asyncio.Queue(maxsize=256)
+        send = events.put_nowait
+
+        async def write_events():
+            while True:
+                await runner_args.websocket.send_json(await events.get())
+    else:
+        params = {"webrtc": lambda: TransportParams(**audio)}
+        send = runner_args.webrtc_connection.send_app_message
+    transport = await create_transport(runner_args, params)
     # Which agent takes the call: the page sends it with the offer.
     asked = runner_args.body if isinstance(runner_args.body, dict) else {}
     live = asked.get("agent") == "live"
-
-    def send(message: dict) -> None:
-        """One JSON message to the page. Queued until the data channel is open."""
-        connection.send_app_message(message)
 
     # Both ai-coustics VADs listen to the raw microphone. They act on the call only
     # when the developer panel picks one for barge-in or for the end of a turn.
@@ -221,7 +232,7 @@ async def bot(runner_args: RunnerArguments):
 
     tyto = RollingTytoObserver(license_key=key)
     brain = TytoBrain(speech_to_speech=live)
-    tyto_acts = True  # Settings: off runs the plain agent, with Tyto only watching
+    brain.acting = bool(asked.get("tyto_acts", True))
 
     context = LLMContext(tools=ToolsSchema(standard_tools=[UPDATE_CARD]))
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
@@ -234,8 +245,8 @@ async def bot(runner_args: RunnerArguments):
         send(decision.message())
 
     # The last stop before the LLM: a turn spoken on bad audio is not passed on as fact.
-    trust = TrustGate(lambda: brain.turn_stopped() if tyto_acts else None, on_untrusted_turn)
-    # The call in stereo: the caller's raw mic (what Tyto scores) left, the agent right.
+    trust = TrustGate(brain.turn_stopped, on_untrusted_turn)
+    # The call in stereo: what Tyto scores (including any rehearsal effect) left, agent right.
     recorder = AudioBufferProcessor(num_channels=2, auto_start_recording=True)
 
     if live:  # no trust gate: the model has heard the caller before anything can be withheld
@@ -282,11 +293,14 @@ async def bot(runner_args: RunnerArguments):
 
     def config() -> dict:
         model = tuning["llm"]
+        rows = live_stack() if live else stack(model)
+        if hosted:
+            rows[0][1] = "Pipecat 1.16, WebSocket audio"
         return {
             "type": "config",
             "agent": "live" if live else "cascade",
             "backend": f"{model} · speech to speech" if live else f"flux · {model} · aura-2",
-            "stack": live_stack() if live else stack(model),
+            "stack": rows,
             "knobs": KNOBS,
             "controls": sorted(k for k in tuning if not (live and k == "llm")),  # what the developer panel can move on this call
             "llms": [[model, "speech to speech"]] if live else [[m, llm_note(m)] for m in LLMS],
@@ -360,7 +374,7 @@ async def bot(runner_args: RunnerArguments):
 
     async def update_card(params: FunctionCallParams):
         """The agent's only way to commit the card. Tyto can hold it."""
-        status, decision = brain.commit_check() if tyto_acts else ("ok", None)
+        status, decision = brain.commit_check()
         logger.info(f"update_card -> {status}")  # the caller's details stay out of the log
         if decision:
             send(decision.message())
@@ -390,9 +404,7 @@ async def bot(runner_args: RunnerArguments):
         if tick.skipped:
             return
         score_times.append(audio_secs)
-        send({"type": "scores", "scores": s.as_dict(), "room": tick.room, "vad": tick.profile if tyto_acts else "eager"})
-        if not tyto_acts:
-            return
+        send({"type": "scores", "scores": s.as_dict(), "room": tick.room, "vad": tick.profile})
 
         # The agent reads these before its next reply.
         for note in tick.notes:
@@ -415,9 +427,11 @@ async def bot(runner_args: RunnerArguments):
         @barge_in.event_handler("on_barge_in")
         async def on_barge_in(strategy, outcome, text):
             logger.info(f"Barge-in {outcome} (needs {strategy.min_words} words): {text!r}")
+            background = False
             if outcome == "interrupted":
+                background = brain.interruption(background_only=voice.background_only())
                 await agent_line.close()  # the cut line first, then the event that marks it
-            send({"type": "barge_in", "outcome": outcome})
+            send({"type": "barge_in", "outcome": outcome, "background": background})
 
         @barge_in.event_handler("on_floor")
         async def on_floor(strategy, event):
@@ -475,7 +489,7 @@ async def bot(runner_args: RunnerArguments):
                 if talked_over and not reported:
                     barge("ignored" if agent_line.speaking else "interrupted")
                 # The model has heard the turn already, so all Tyto can do is tell it.
-                decision = brain.turn_stopped() if tyto_acts else None
+                decision = brain.turn_stopped()
                 if decision:
                     on_untrusted_turn(decision, text)
                     await llm.tell(trust_note(decision))
@@ -489,7 +503,7 @@ async def bot(runner_args: RunnerArguments):
         nonlocal duration
         if audio:
             duration = len(audio) / (2 * num_channels * sample_rate)
-            path = history.save_audio(call_id, audio, sample_rate, num_channels)
+            path = history.save_audio(call_id, audio, sample_rate, num_channels, directory=recordings)
             logger.info(f"Saved recording: {path}")
         saved_audio.set()
 
@@ -504,9 +518,11 @@ async def bot(runner_args: RunnerArguments):
         except asyncio.TimeoutError:
             logger.warning("Recording was not saved in time")
         summary = brain.summary()
+        if rehearsal.used:
+            summary["rehearsal"] = rehearsal.used
         if brain.risks:
             history.save_call(
-                call_id, times=score_times, risks=brain.risks, summary=summary,
+                call_id, directory=recordings, times=score_times, risks=brain.risks, summary=summary,
                 duration=duration or (score_times[-1] if score_times else 0.0),
             )
             logger.info(
@@ -519,26 +535,37 @@ async def bot(runner_args: RunnerArguments):
         await asyncio.sleep(0.3)  # let the data channel deliver it
         await runner.cancel()
 
-    @transport.event_handler("on_app_message")
     async def on_app_message(transport, message, sender):
-        nonlocal tyto_acts
         if not isinstance(message, dict):
             return
         if message.get("type") == "hangup":
             await end_call()
         elif message.get("type") == "settings":
+            if "rehearsal" in message:
+                try:
+                    rehearsal.select(message["rehearsal"])
+                except (OSError, ValueError) as exc:
+                    logger.warning(f"Rehearsal audio unavailable: {exc}")
+                    rehearsal.select("mic")
+                send({"type": "rehearsal", "mode": rehearsal.mode})
             if "nudge_threshold" in message:
-                brain.nudge_threshold = float(message["nudge_threshold"])
-            if "tyto_acts" in message:
-                tyto_acts = bool(message["tyto_acts"])
-                if not tyto_acts:  # back to the plain agent
+                try:
+                    brain.nudge_threshold = float(message["nudge_threshold"])
+                except (TypeError, ValueError, OverflowError):
+                    return
+            if "tyto_acts" in message and bool(message["tyto_acts"]) != brain.acting:
+                brain.acting = bool(message["tyto_acts"])
+                if not brain.acting:  # back to the plain agent
                     await tune("you", min_words=BARGE_IN_WORDS["eager"], clean=False, **FLUX_TURNS[False], speed=VOICE_SPEED[False], end_from="flux")
-            logger.info(f"Settings: ask at {brain.nudge_threshold:.2f}, Tyto acts: {tyto_acts}")
+            logger.info(f"Settings: ask at {brain.nudge_threshold:.2f}, Tyto acts: {brain.acting}")
         elif message.get("type") == "tune":  # the developer panel
             try:
                 await tune("you", **{k: v for k, v in message.items() if k in tuning})
             except (TypeError, ValueError):
-                logger.warning(f"Ignored a tune message: {message}")
+                logger.warning("Ignored an invalid tuning message")
+
+    if not hosted:
+        transport.event_handler("on_app_message")(on_app_message)
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
@@ -557,10 +584,14 @@ async def bot(runner_args: RunnerArguments):
         await end_call(f"Demo calls end after {MAX_CALL_SECONDS / 60:g} minutes.")
 
     cap = asyncio.create_task(time_cap())
+    writer = asyncio.create_task(write_events()) if hosted else None
     try:
         await runner.run()
     finally:
         cap.cancel()
+        if writer:
+            writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
 
 
 def add_routes():

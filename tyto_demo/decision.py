@@ -298,14 +298,22 @@ def room_state_summary(scores: Scores) -> str:
     return f"Audio note: {severity} input, {cause['room']}. {cause['advice']}"
 
 
-def pick_vad_profile(scores: Scores) -> str:
+def busy_voices(scores: Scores, *, corroborated: bool = False) -> bool:
+    """Act on clear voices alone, or on red speech backed by risk or room noise."""
+    if scores.interfering_speech >= NOISY_TRIP:
+        return True
+    speech_red = THRESHOLDS["interfering_speech"][1]
+    return scores.interfering_speech > speech_red and (scores.risk_score >= COMPOSITE_CLEAR or corroborated)
+
+
+def pick_vad_profile(scores: Scores, *, noise_confirmed: bool = True, corroborated: bool = False) -> str:
     """"eager" in a quiet room, "patient" when background activity is high.
 
     Other voices count on their own: they talk over the agent whatever the risk.
     """
-    if scores.interfering_speech >= NOISY_TRIP:
+    if busy_voices(scores, corroborated=corroborated):
         return "patient"
-    if scores.noise >= NOISY_TRIP and scores.risk_score >= NOISE_AGREE:
+    if noise_confirmed and scores.noise >= NOISY_TRIP and scores.risk_score >= NOISE_AGREE:
         return "patient"
     return "eager"
 

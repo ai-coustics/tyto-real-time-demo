@@ -385,3 +385,169 @@ def test_a_speech_to_speech_agent_gets_no_turn_end_decision_and_its_own_wording(
     assert ("clean", True) in keys(ticks) and "turn_end" not in [k for k, _ in keys(ticks)]
     clean = next(d for t in ticks for d in t.decisions if d.key == "clean")
     assert "the model now hears" in clean.why
+
+
+def test_watch_only_scores_without_using_up_actions_or_tainting_turns():
+    brain = TytoBrain()
+    brain.acting = False
+    brain.turn_started()
+    watched = feed(brain, VOICES, 8)
+    assert all(not t.decisions and not t.notes and not t.nudge and t.profile == "eager" for t in watched)
+    assert brain.turn_stopped() is None and brain.commit_check() == ("ok", None)
+    assert brain.summary()["flagged"] and brain.summary()["decisions"] == []
+    brain.acting = True
+    # No second warmup or cooldown for an ask that was never spoken.
+    tick = brain.on_scores(VOICES)
+    assert keys([tick]) == [("turn_end", True), ("clean", True), ("barge_in", True), ("ask", None)]
+    assert PATIENT_NOTE in tick.notes and len(brain.risks) == 9
+
+
+def test_switching_off_and_back_on_reapplies_modes_without_repeating_a_spoken_ask():
+    brain = TytoBrain(clock=Clock())
+    feed(brain, VOICES, 8)
+    brain.acting = False
+    before = list(brain.log)
+    assert not keys(feed(brain, VOICES, 4))
+    assert brain.log == before
+    brain.acting = True
+    assert keys(feed(brain, VOICES, 1)) == [("turn_end", True), ("clean", True), ("barge_in", True)]
+
+
+def test_live_agent_never_announces_controls_owned_by_the_model():
+    brain = TytoBrain(speech_to_speech=True)
+    brain.turn_started()
+    ticks = feed(brain, VOICES, 8) + feed(brain, DROPOUTS, 12) + feed(brain, CLEAN, 16)
+    assert {key for key, on in keys(ticks) if on is not None} == {"clean"}
+    assert not any(n.startswith(("Turn-taking note:", "Line note:")) for t in ticks for n in t.notes)
+    assert {d["key"] for d in brain.log} == {"clean", "ask"}
+
+
+def test_voices_below_the_solo_threshold_need_support_from_risk_or_noise():
+    for risk, noise, expected in [(0.1, 0.1, False), (0.23, 0.1, False), (0.24, 0.4, True), (0.4, 0.1, True)]:
+        ticks = feed(TytoBrain(), make(interfering_speech=0.40, risk_score=risk, noise=noise), 12)
+        for key in ("clean", "barge_in", "turn_end"):
+            assert ((key, True) in keys(ticks)) == expected
+
+
+def test_noise_needs_fresh_agreement_and_echo_cannot_supply_it():
+    brain = TytoBrain()
+    fan = make(noise=0.72, risk_score=0.07)
+    loud = make(noise=0.81, risk_score=0.81)
+    feed(brain, fan, 8)
+    assert not brain.on_scores(loud).decisions
+    echo = make(noise=0.72, packet_loss=0.73, risk_score=0.88)
+    assert brain.on_scores(echo, agent_share=0.6).skipped
+    assert not brain.on_scores(fan).decisions
+    assert ("clean", True) in keys(feed(brain, loud, 2))
+
+
+def test_an_old_risk_spike_cannot_make_a_fan_trigger_cleaning():
+    brain = TytoBrain()
+    feed(brain, make(risk_score=0.65, noise=0.35), 5)
+    ticks = feed(brain, make(risk_score=0.07, noise=0.67), 2)
+    assert ticks[-1].scores.risk_score > 0.2 and not keys(ticks)
+
+
+def test_voice_asks_need_fresh_speech_without_the_agent_and_share_the_call_limit():
+    clock = Clock()
+    brain = TytoBrain(clock=clock)
+    quiet = make(risk_score=0.07, speaker_loudness=0.24)
+    assert not keys([brain.on_scores(quiet, agent_share=0.7, caller_spoke=True) for _ in range(6)])
+    feed(brain, VOICES, 8)
+    clock.t += NUDGE_COOLDOWN
+    assert brain.on_scores(VOICES).nudge
+    for _ in range(6):
+        brain.on_scores(quiet, caller_spoke=True)
+    clock.t += NUDGE_COOLDOWN
+    assert not any(d.say for d in brain.on_scores(CLEAN).decisions)
+    assert keys([brain.on_scores(quiet, caller_spoke=True)]) == [("channel", None)]
+
+
+def test_recent_cut_bridges_weak_voice_readings_only_with_background_evidence():
+    weak = make(risk_score=0.1, interfering_speech=0.40)
+    for background, gap, expected in [(True, 1, True), (False, 1, False), (True, 6, False)]:
+        clock = Clock()
+        brain = TytoBrain(clock=clock)
+        feed(brain, weak, 5)
+        assert brain.interruption(background_only=background) == background
+        clock.t += gap
+        tick = brain.on_scores(weak)
+        assert (("barge_in", True) in keys([tick])) == expected
+        if expected:
+            assert "cut-off" in next(d.why for d in tick.decisions if d.key == "barge_in")
+    # No Tyto evidence yet. A cut alone cannot change the call.
+    other = TytoBrain()
+    assert not other.interruption(background_only=True)
+    assert not keys(feed(other, CLEAN, 6))
+
+
+def test_repeated_voices_can_arrive_after_a_cut_but_old_scores_expire():
+    clock = Clock()
+    brain = TytoBrain(clock=clock)
+    weak = make(risk_score=0.1, interfering_speech=0.48)
+    assert not brain.interruption(background_only=True)
+    for i in range(4):
+        clock.t = i + 1
+        tick = brain.on_scores(weak)
+    assert ("barge_in", True) in keys([tick])
+    clock.t += 6
+    assert not brain.interruption(background_only=True)
+
+
+def test_noisy_room_can_have_a_dip_but_stale_readings_do_not_count():
+    room = make(risk_score=0.65, noise=0.82)
+    for gap, expected in [(1, True), (6, False)]:
+        clock = Clock()
+        brain = TytoBrain(clock=clock)
+        feed(brain, make(risk_score=0.05, noise=0.60), 4)
+        brain.on_scores(room)
+        brain.on_scores(CLEAN)
+        clock.t += gap
+        assert (("clean", True) in keys([brain.on_scores(room)])) == expected
+
+
+def test_sustained_loss_while_giving_digits_holds_the_card_even_if_risk_never_crosses():
+    brain = TytoBrain()
+    feed(brain, CLEAN, 4)
+    brain.turn_started()
+    ticks = [brain.on_scores(make(packet_loss=loss, risk_score=risk), caller_spoke=True)
+             for loss, risk in [(0.86, 0.40), (0.84, 0.28), (0.71, 0.17)]]
+    assert not keys(ticks[:2]) and ("wait", True) in keys(ticks)
+    assert max(brain.risks) < 0.30
+    decision = brain.turn_stopped()
+    assert decision.key == "repeat" and "Packet loss" in decision.why
+    feed(brain, CLEAN, 15)
+    brain.turn_started()
+    assert brain.turn_stopped() is None
+    assert brain.commit_check()[0] == "hold"
+    brain.turn_started()
+    assert brain.turn_stopped() is None
+    assert brain.commit_check()[0] == "ok"
+
+
+def test_loss_memory_rejects_silence_echo_and_gaps():
+    for spoke, share, gap in [(False, 0, 1), (True, 0.6, 1), (True, 0, 3)]:
+        clock = Clock()
+        brain = TytoBrain(clock=clock)
+        brain.turn_started()
+        for i in range(3):
+            clock.t = i * gap
+            brain.on_scores(make(packet_loss=0.85, risk_score=0.35), agent_share=share, caller_spoke=spoke)
+        assert not brain.line_bad and brain.turn_stopped() is None
+
+
+def test_one_weaker_reading_in_a_sustained_dropout_still_counts():
+    brain = TytoBrain()
+    brain.turn_started()
+    for loss in (0.85, 0.76, 0.68):
+        brain.on_scores(make(packet_loss=loss, risk_score=0.35), caller_spoke=True)
+    assert brain.line_bad and brain.turn_stopped().key == "repeat"
+
+
+def test_high_loss_during_agent_overlap_cannot_change_the_line_modes():
+    brain = TytoBrain()
+    brain.turn_started()
+    for _ in range(6):
+        tick = brain.on_scores(make(packet_loss=0.85, risk_score=0.81), caller_spoke=True, agent_share=0.65)
+        assert not tick.notes and not tick.nudge
+    assert not brain.line_bad

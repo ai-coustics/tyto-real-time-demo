@@ -18,8 +18,8 @@ over even if Flux still hears speech. Voices behind the caller otherwise keep a
 turn open for many seconds after the caller has finished.
 
 The enhancement happens inside the service, on the bytes on their way to
-Deepgram. The frames in the pipeline stay raw, so Tyto keeps scoring the real
-microphone and the recording keeps what the caller's room sounded like.
+Deepgram. Tyto and the recorder keep the incoming audio, including any
+rehearsal effects.
 """
 
 from __future__ import annotations
@@ -85,10 +85,12 @@ class CleanFluxSTT(DeepgramFluxSTTService):
             logger.error(f"{self}: enhancement is off for this call: {e}")
 
     async def stop(self, frame: EndFrame):
+        await self._cancel_quiet_timer()
         await super().stop(frame)
         await self._enhancer.stop()
 
     async def cancel(self, frame: CancelFrame):
+        await self._cancel_quiet_timer()
         await super().cancel(frame)
         await self._enhancer.stop()
 
@@ -110,13 +112,16 @@ class CleanFluxSTT(DeepgramFluxSTTService):
 
     # -- end of turn on a VAD's word ------------------------------------------
 
+    async def _cancel_quiet_timer(self):
+        timer, self._quiet_timer = self._quiet_timer, None
+        if timer is not None:
+            await self.cancel_task(timer)
+
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         # The VAD in charge: the one picked to end turns, else Voice Focus for the cap.
         if isinstance(frame, VoiceFrame) and frame.model == (self.end_from if self.end_from != "flux" else "vf"):
             self._quiet = not frame.on
-            if self._quiet_timer:
-                await self.cancel_task(self._quiet_timer)
-                self._quiet_timer = None
+            await self._cancel_quiet_timer()
             wait = QUIET_GRACE if self.end_from != "flux" else self.quiet_cap
             if self._quiet and wait > 0:
                 self._quiet_timer = self.create_task(self._end_turn_on_quiet(wait))

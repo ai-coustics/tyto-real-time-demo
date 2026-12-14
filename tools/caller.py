@@ -7,6 +7,7 @@ The bot has to be running on localhost:7860. Prints every message the bot sends 
 the data channel, with the call time. -q hides the scores, --live asks for the
 speech-to-speech agent, --wav only writes the scenario's microphone audio to a file.
 There is no echo canceller here, so speech over the agent (barge-in) can be tested.
+For sustained speech with a rehearsal effect, try talk --settings '{"rehearsal":"dropouts"}'.
 
 Clips: tools/clips (synthetic speech) and the Tyto demo clips of the post-call
 analysis repo (TYTO_DEMO_CLIPS, default ~/code/tyto-post-call-analysis/assets/demo).
@@ -57,6 +58,8 @@ def timeline(items, seconds: float) -> np.ndarray:
 
 
 SCENARIOS = {
+    # Continuous speech to test the same rehearsal effects as the browser shortcuts.
+    "talk": (27, [(4.0, HERE / "long.wav", 1), (15.0, HERE / "long.wav", 1)]),
     # a clean caller walking through the card update
     "clean": (38, [(1.0, HERE / "hi.wav", 1), (10.0, HERE / "name.wav", 1), (20.0, HERE / "digits.wav", 1)]),
     # short bursts of another voice while the agent answers, quiet room otherwise

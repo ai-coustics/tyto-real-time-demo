@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/web/tokens.css">
 <link rel="stylesheet" href="/web/components.css">
-<link rel="stylesheet" href="/web/app.css">
+<link rel="stylesheet" href="/web/app.css?v=20261214">
 </head>
 <body>
 
@@ -24,6 +24,7 @@
       <span class="ty-live off" id="live"><i></i><span id="live-l">Not connected</span></span>
       <span class="ty-time" id="clock">00:00</span>
       <span class="ty-model" id="model"></span>
+      <button class="app-input-badge" id="input-badge" aria-label="Return to microphone only" hidden></button>
     </div>
     <div class="app-slot">
       <div class="ty-head" id="head">
@@ -34,6 +35,7 @@
           <button class="app-link" id="b-sample">or watch a sample call</button>
         </div>
         <span class="app-note" id="note"></span>
+        <span class="app-notice">Calls are recorded temporarily for playback. Use fictional details.</span>
       </div>
       <div class="ty-stamp" id="stamp"><b></b><span></span></div>
     </div>
@@ -80,12 +82,20 @@
       <span class="ty-eyebrow">After the call · call analysis</span>
       <span class="ty-calls-h1" id="calls-h1"></span>
       <span class="ty-calls-sub" id="calls-sub"></span>
+      <div class="app-call-sort" id="call-sort" role="group" aria-label="Sort calls">
+        <button id="sort-risk" aria-pressed="true">Highest risk</button>
+        <button id="sort-recent" aria-pressed="false">Most recent</button>
+      </div>
     </div>
     <div class="ty-list" id="list"></div>
     <button class="app-back" id="detail-x">All calls</button>
     <button class="app-back app-again" id="detail-new">Start a new call</button>
     <div class="ty-detail" id="detail">
-      <div class="ty-detail-t"><span class="ty-detail-n" id="dt-n"></span><span class="ty-tag" id="dt-chip"></span></div>
+      <div class="ty-detail-t">
+        <span class="ty-detail-n" id="dt-n"></span>
+        <span class="ty-tag" id="dt-rehearsal" hidden>Rehearsal</span>
+        <span class="ty-tag" id="dt-chip"></span>
+      </div>
       <div class="ty-detail-r" id="dt-r"><span class="ty-detail-v" id="dt-v"></span><span class="ty-detail-b" id="dt-b"></span><span class="ty-detail-why" id="dt-why"></span></div>
       <div class="app-wave-h">
         <span class="ty-k">Risk over time</span>
@@ -122,6 +132,21 @@
       <input type="checkbox" id="set-acts" checked>
       <span>Tyto acts on the call<span class="app-field-s">Off: the plain agent. Tyto still scores, but changes nothing.</span></span>
     </label>
+    <div class="app-input">
+      <span class="app-drawer-h">Rehearsal input</span>
+      <div class="app-effects" id="effects" role="group" aria-label="Microphone effects">
+        <button data-mode="mic" aria-pressed="true"><kbd>0</kbd>Mic only</button>
+        <button data-mode="voices"><kbd>1</kbd>Voices</button>
+        <button data-mode="crowd"><kbd>2</kbd>Crowd</button>
+        <button data-mode="dropouts"><kbd>3</kbd>Dropouts</button>
+        <button data-mode="quiet"><kbd>4</kbd>Quiet</button>
+      </div>
+      <div class="app-field-s" id="effect-hint" aria-live="polite"></div>
+      <div class="app-levels" id="levels" hidden>
+        <span>Voices <b id="level-voices"></b></span><span>Noise <b id="level-noise"></b></span>
+        <span>Loss <b id="level-loss"></b></span><span>Loudness <b id="level-loud"></b></span>
+      </div>
+    </div>
   </aside>
 
   <!-- Developer panel: hidden, press D. Every turn-taking knob of the pipeline, live -->
@@ -173,6 +198,6 @@
 
 <audio id="agent-audio" autoplay playsinline></audio>
 <audio id="player" preload="metadata"></audio>
-<script src="/web/app.js"></script>
+<script src="/web/app.js?v=20261214"></script>
 </body>
 </html>
