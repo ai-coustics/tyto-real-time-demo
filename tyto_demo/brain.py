@@ -142,6 +142,7 @@ CHANNEL_NOTE = (
 )
 SPEAK_UP_LINE = "You're very quiet on my end. Could you speak up a little?"
 COME_CLOSER_LINE = "Your voice sounds a little echoey. Could you move closer to the mic or come off speakerphone?"
+REVERB_WHY = "Strong reverb can mean you're far from the mic."
 
 ROOM_WORDS = {"noise": "Noise", "interfering_speech": "Other voices"}
 
@@ -479,7 +480,7 @@ class TytoBrain:
         if nudge:
             title, why = {
                 "interfering_speech": ("Ask for fewer voices", "Other voices can be mistaken for your answer."),
-                "speaker_reverb": ("Ask you to move closer", "Reflections can blur the ends of your words."),
+                "speaker_reverb": ("Ask you to move closer", REVERB_WHY),
                 "noise": ("Ask for a quieter spot", "Background sounds can cover your words."),
                 "packet_loss": ("Check the connection", "Gaps in the audio can hide a word or a digit."),
             }[nudge.key]
@@ -488,7 +489,7 @@ class TytoBrain:
             loud = statistics.median(v[0] for v in self._voice)
             reverb = statistics.median(v[1] for v in self._voice)
             if can_ask_closer and reverb >= FAR_ABOVE:
-                decision = Decision("closer", "Ask you to come closer", f"Your voice lingers between words. Moving closer can reduce reverb ({reverb:.2f}).", say=COME_CLOSER_LINE)
+                decision = Decision("closer", "Ask you to come closer", REVERB_WHY, say=COME_CLOSER_LINE)
             elif loud < QUIET_BELOW and "speak_up" not in self._asked_voice:
                 decision = Decision("speak_up", "Ask you to speak up", f"Your voice is very quiet on the line ({loud:.2f}).", say=SPEAK_UP_LINE)
             else:

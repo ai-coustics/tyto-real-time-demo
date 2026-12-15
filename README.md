@@ -43,7 +43,7 @@ Select a rehearsal effect in **Settings** or hover over the supporting metric fo
 | Reading | What to listen for |
 | --- | --- |
 | Interfering speech | Someone else talking over you, including voices from a TV |
-| Reverb | A sound that lingers after each word as it bounces off walls |
+| Reverb | Room reflections make words linger. Strong reverb can mean the speaker is far from the mic. |
 | Noise | Other sounds that can mask words, like traffic or a fan |
 
 Risk estimates how hard the caller is to understand. A room can sound echoey while speech remains clear. The risk score stays centered until risk reaches the ask threshold and the policy has a credible cause. The supporting metric hides when that cause clears or risk falls more than 0.03 below the threshold. Settings retains the calibration values for voices, noise, packet loss and loudness.
@@ -102,13 +102,13 @@ python3.11 -m venv .venv
 .venv/bin/pip install "pipecat-ai[aic,deepgram,openai,webrtc,runner]==1.16.0" pytest
 ```
 
-Create `.env.local`:
+For live calls, run this from the repository root. It copies [`.env.example`](.env.example) only if `.env.local` does not already exist.
 
 ```sh
-AIC_SDK_LICENSE=...
-DEEPGRAM_API_KEY=...
-OPENAI_API_KEY=...
+test -e .env.local || cp .env.example .env.local
 ```
+
+Fill in `AIC_SDK_LICENSE`, `OPENAI_API_KEY` and `DEEPGRAM_API_KEY` in `.env.local`. Git ignores this file. Restart the bot after changing it. You can skip the credentials for the scripted sample.
 
 Tyto and the two speech detectors download on first run to `~/.cache/pipecat/aic-models`.
 

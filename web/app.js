@@ -8,6 +8,7 @@
 const TH = { noise: [0.20, 0.45], interfering_speech: [0.15, 0.35], packet_loss: [0.20, 0.45],
   codec_degradation: [0.30, 0.50], speaker_reverb: [0.30, 0.60], speaker_loudness: [0.12, 0.25] };
 const RISK_TH = [0.30, 0.50];          // good < 0.30 <= warn <= 0.50 < bad
+const RISK_LABEL = { good: 'Low risk', warn: 'Moderate risk', bad: 'High risk' };
 const MIN_EXPLANATION = 0.30;
 const NOISY_TRIP = 0.45;               // noise or interfering speech at or above: patient barge-in
 const CAUSES = [                       // priority order for ties, as EXPLANATIONS in decision.py
@@ -93,7 +94,7 @@ function onScores(s, key) {
   // risk score
   const rb = band(s.risk_score);
   $('risk').style.setProperty('--tone', tone(rb));
-  $('risk-n').textContent = s.risk_score.toFixed(2); $('risk-b').textContent = rb + ' risk';
+  $('risk-n').textContent = s.risk_score.toFixed(2); $('risk-b').textContent = RISK_LABEL[rb];
   // Keep the existing slide and 0.03 release margin. Without a supported
   // cause, leave the risk centred instead of guessing from the largest score.
   const showCause = !!c && s.risk_score >= settings.nudge_threshold - (S.dimKey ? 0.03 : 0);
@@ -219,7 +220,7 @@ const mmss = (sec) => String(Math.floor(sec / 60)).padStart(2, '0') + ':' + Stri
 const DEGRADED = 0.30, FLAG_FRACTION = 0.20;   // as tyto_demo/brain.py
 const WHY = {
   interfering_speech: 'Other voices compete with yours, like a nearby conversation or a TV.',
-  speaker_reverb: 'Sound bounces off walls and lingers between words.',
+  speaker_reverb: 'Room reflections make your voice linger. You may be far from the mic.',
   noise: 'Background sounds like a fan or traffic can cover up your words.',
   packet_loss: 'Parts of the audio dropped out.',
   codec_degradation: 'Compression reduced audio detail.',
@@ -277,7 +278,8 @@ function openDetail(c) {
   $('dt-rehearsal').hidden = !effects.length;
   $('dt-rehearsal').title = effects.join(', ');
   $('dt-chip').textContent = c.flagged ? 'Needs review' : 'Looks fine'; $('dt-chip').style.setProperty('--tone', tone(c.flagged ? 'bad' : 'good'));
-  $('dt-v').textContent = c.mean.toFixed(2); $('dt-b').textContent = b;
+  $('dt-v').textContent = c.mean.toFixed(2);
+  $('dt-b').textContent = RISK_LABEL[b].replace(' ', '\u00a0'); // keep the label together beside the explanation
   $('dt-why').textContent = c.cause ? WHY[c.cause] : 'no audio problem stood out';
   // one bar per score, placed at the second it was taken; the first 5 s have no score
   const dur = Math.max(c.duration || 0, (c.times[c.times.length - 1] || 0), 1), w = WAVE_W / dur;

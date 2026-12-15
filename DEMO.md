@@ -15,7 +15,7 @@ Pick one effect at a time. Start on mic only. For the clearest comparison, use a
 | Key | What to say | What to do |
 | --- | --- | --- |
 | **1** Voices | “Interfering speech is another voice that could be mistaken for my answer.” | Pause for ten seconds so the background voices come through. Look for **Listen for your pause** and **Wait for four words**. |
-| **6** Reverb | “In a hard-walled room, sound bounces back. The end of one word can blur into the next.” | Speak in full sentences for 10 to 15 seconds. On playback, listen to the end of each phrase. |
+| **6** Reverb | “Sound bounces off the walls and lingers between words. That can be a clue that I’m far from the mic.” | Speak in full sentences for 10 to 15 seconds. On playback, listen to the end of each phrase. |
 | **5** Noise | “A fan or passing traffic can cover up sounds in a word.” | Pause to let the fan come through, then speak normally. |
 
 Select an effect in **Settings** for a short explanation or hover over the metric when it appears. A strong reading can coexist with clear speech and low risk. When risk rises and there is a clear cause, that cause appears beside the score. More than one sound can be present. The agent waits for evidence in the caller's own voice before asking them to move closer.
