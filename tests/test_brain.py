@@ -171,12 +171,13 @@ def keys(ticks, on=None):
     return [(d.key, d.on) for t in ticks for d in t.decisions]
 
 
-def test_a_busy_room_turns_on_cleaning_and_the_barge_in_gate_together():
+def test_a_busy_room_changes_turn_timing_and_interruptions_without_filtering():
     brain = TytoBrain()
     ticks = feed(brain, VOICES, 4)
-    assert keys(ticks)[:3] == [("turn_end", True), ("clean", True), ("barge_in", True)]
+    assert keys(ticks)[:2] == [("turn_end", True), ("barge_in", True)]
+    assert "clean" not in [key for key, _ in keys(ticks)]
     ticks = feed(brain, CLEAN, 14)
-    assert {("clean", False), ("barge_in", False), ("turn_end", False)} <= set(keys(ticks))
+    assert {("barge_in", False), ("turn_end", False)} <= set(keys(ticks))
 
 
 def test_dropouts_make_the_agent_wait_and_speak_briefly_until_the_line_is_stable():
@@ -276,7 +277,7 @@ def test_a_flagged_call_is_routed_to_qa_and_kept_out_of_training():
     feed(brain, VOICES, 10)
     summary = brain.summary()
     assert summary["route"] == "qa_review" and summary["training"] == "excluded"
-    assert summary["decisions"] and [d["key"] for d in summary["decisions"][:3]] == ["turn_end", "clean", "barge_in"]
+    assert summary["decisions"] and [d["key"] for d in summary["decisions"][:2]] == ["turn_end", "barge_in"]
     clean = TytoBrain()
     feed(clean, CLEAN, 10)
     assert clean.summary()["route"] == "none" and clean.summary()["training"] == "eligible"
@@ -305,13 +306,16 @@ def test_a_detail_taken_on_bad_audio_holds_the_card_once_even_if_the_room_is_qui
     assert brain.commit_check()[0] == "ok"
 
 
-def test_in_a_busy_room_with_cleaning_on_the_words_are_kept_and_read_back():
+def test_busy_room_does_not_imply_audio_was_filtered():
     brain = TytoBrain()
-    feed(brain, VOICES, 6)  # cleaning is on by now
+    feed(brain, VOICES, 6)
     brain.turn_started()
     feed(brain, VOICES, 2)
     decision = brain.turn_stopped()
-    assert decision.key == "confirm" and "cleaned" in decision.why
+    assert decision.key == "repeat" and "cleaned" not in decision.why
+    brain.turn_started()
+    feed(brain, VOICES, 2)
+    assert brain.turn_stopped().key == "confirm"
 
 
 def test_dropouts_in_a_busy_room_still_cost_the_turn():
@@ -379,12 +383,12 @@ def test_a_quiet_room_that_reads_as_noise_changes_nothing():
     assert not keys(feed(brain, make(risk_score=0.05, noise=0.62, speaker_loudness=0.7), 20))
 
 
-def test_a_speech_to_speech_agent_gets_no_turn_end_decision_and_its_own_wording():
+def test_speech_to_speech_warns_about_other_voices_without_claiming_a_filter():
     brain = TytoBrain(speech_to_speech=True)
     ticks = feed(brain, VOICES, 6)
-    assert ("clean", True) in keys(ticks) and "turn_end" not in [k for k, _ in keys(ticks)]
-    clean = next(d for t in ticks for d in t.decisions if d.key == "clean")
-    assert "the model now hears" in clean.why
+    assert keys(ticks) == [("ask", None)]
+    assert any("other voices" in note for t in ticks for note in t.notes)
+    assert all(t.profile == "eager" for t in ticks)
 
 
 def test_watch_only_scores_without_using_up_actions_or_tainting_turns():
@@ -398,7 +402,7 @@ def test_watch_only_scores_without_using_up_actions_or_tainting_turns():
     brain.acting = True
     # No second warmup or cooldown for an ask that was never spoken.
     tick = brain.on_scores(VOICES)
-    assert keys([tick]) == [("turn_end", True), ("clean", True), ("barge_in", True), ("ask", None)]
+    assert keys([tick]) == [("turn_end", True), ("barge_in", True), ("ask", None)]
     assert PATIENT_NOTE in tick.notes and len(brain.risks) == 9
 
 
@@ -410,22 +414,22 @@ def test_switching_off_and_back_on_reapplies_modes_without_repeating_a_spoken_as
     assert not keys(feed(brain, VOICES, 4))
     assert brain.log == before
     brain.acting = True
-    assert keys(feed(brain, VOICES, 1)) == [("turn_end", True), ("clean", True), ("barge_in", True)]
+    assert keys(feed(brain, VOICES, 1)) == [("turn_end", True), ("barge_in", True)]
 
 
 def test_live_agent_never_announces_controls_owned_by_the_model():
     brain = TytoBrain(speech_to_speech=True)
     brain.turn_started()
     ticks = feed(brain, VOICES, 8) + feed(brain, DROPOUTS, 12) + feed(brain, CLEAN, 16)
-    assert {key for key, on in keys(ticks) if on is not None} == {"clean"}
+    assert not any(on is not None for key, on in keys(ticks))
     assert not any(n.startswith(("Turn-taking note:", "Line note:")) for t in ticks for n in t.notes)
-    assert {d["key"] for d in brain.log} == {"clean", "ask"}
+    assert {d["key"] for d in brain.log} == {"ask"}
 
 
 def test_voices_below_the_solo_threshold_need_support_from_risk_or_noise():
     for risk, noise, expected in [(0.1, 0.1, False), (0.23, 0.1, False), (0.24, 0.4, True), (0.4, 0.1, True)]:
         ticks = feed(TytoBrain(), make(interfering_speech=0.40, risk_score=risk, noise=noise), 12)
-        for key in ("clean", "barge_in", "turn_end"):
+        for key in ("barge_in", "turn_end"):
             assert ((key, True) in keys(ticks)) == expected
 
 
@@ -438,10 +442,10 @@ def test_noise_needs_fresh_agreement_and_echo_cannot_supply_it():
     echo = make(noise=0.72, packet_loss=0.73, risk_score=0.88)
     assert brain.on_scores(echo, agent_share=0.6).skipped
     assert not brain.on_scores(fan).decisions
-    assert ("clean", True) in keys(feed(brain, loud, 2))
+    assert ("barge_in", True) in keys(feed(brain, loud, 2))
 
 
-def test_an_old_risk_spike_cannot_make_a_fan_trigger_cleaning():
+def test_an_old_risk_spike_cannot_make_a_fan_trigger_turn_changes():
     brain = TytoBrain()
     feed(brain, make(risk_score=0.65, noise=0.35), 5)
     ticks = feed(brain, make(risk_score=0.07, noise=0.67), 2)
@@ -503,7 +507,7 @@ def test_noisy_room_can_have_a_dip_but_stale_readings_do_not_count():
         brain.on_scores(room)
         brain.on_scores(CLEAN)
         clock.t += gap
-        assert (("clean", True) in keys([brain.on_scores(room)])) == expected
+        assert (("barge_in", True) in keys([brain.on_scores(room)])) == expected
 
 
 def test_sustained_loss_while_giving_digits_holds_the_card_even_if_risk_never_crosses():
@@ -551,3 +555,77 @@ def test_high_loss_during_agent_overlap_cannot_change_the_line_modes():
         tick = brain.on_scores(make(packet_loss=0.85, risk_score=0.81), caller_spoke=True, agent_share=0.65)
         assert not tick.notes and not tick.nudge
     assert not brain.line_bad
+
+
+def test_competing_voices_take_priority_over_reverb_in_prompts_notes_and_history():
+    mixed = make(risk_score=0.75, interfering_speech=0.53, speaker_reverb=0.97, speaker_loudness=0.7)
+    for live in (False, True):
+        brain = TytoBrain(speech_to_speech=live)
+        ticks = [brain.on_scores(mixed, caller_spoke=True) for _ in range(12)]
+        assert ticks[-1].scores.speaker_reverb > 0.9  # keep the actual reading
+        assert ticks[-1].cause == brain.summary()["dominant"] == "interfering_speech"
+        assert [t.nudge.key for t in ticks if t.nudge] == ["interfering_speech"]
+        assert "other voices" in ticks[-1].room
+        assert "speaker_reverb" not in brain.causes
+        assert not any(d.key == "closer" for t in ticks for d in t.decisions)
+
+
+def test_fresh_voices_stop_a_stale_reverb_prompt_before_the_average_catches_up():
+    # In a real recording the room read high reverb in silence, then other
+    # voices arrived. Risk crossed the ask threshold before the voice average.
+    brain = TytoBrain()
+    quiet = make(risk_score=0.25, speaker_reverb=0.88, speaker_loudness=0.4, interfering_speech=0.1)
+    feed(brain, quiet, 9)
+    voices = make(risk_score=0.9, speaker_reverb=0.48, speaker_loudness=0.65, interfering_speech=0.53)
+    ticks = [brain.on_scores(voices, caller_spoke=True) for _ in range(5)]
+    assert ticks[1].scores.risk_score > 0.40 and ticks[1].scores.speaker_reverb > 0.60
+    assert ticks[1].scores.interfering_speech < 0.35
+    assert [t.nudge.key for t in ticks if t.nudge] == ["interfering_speech"]
+    assert "speaker_reverb" not in brain.causes
+
+
+def test_low_risk_mixed_speech_does_not_trigger_distance_advice_but_isolated_reverb_can():
+    clock = Clock()
+    brain = TytoBrain(clock=clock)
+    for i in range(16):
+        clock.t = i
+        tick = brain.on_scores(make(risk_score=0.1, speaker_reverb=0.86, speaker_loudness=0.7,
+                                    interfering_speech=0.55 if i < 8 else 0.05), caller_spoke=True)
+        if i < 11:
+            assert tick.cause != "speaker_reverb" and not any(d.say for d in tick.decisions)
+    assert [d["key"] for d in brain.log if d["on"] is None] == ["closer"]
+
+
+def test_recent_risky_speech_cannot_turn_into_a_distance_prompt_during_its_tail():
+    brain = TytoBrain()
+    far = make(risk_score=0.07, speaker_reverb=0.88, speaker_loudness=0.65)
+    brain.on_scores(make(risk_score=0.8, interfering_speech=0.60, speaker_reverb=0.8,
+                         speaker_loudness=0.7), caller_spoke=True)
+    for _ in range(4):
+        tick = brain.on_scores(far, caller_spoke=True)
+        assert tick.cause != "speaker_reverb" and not any(d.say for d in tick.decisions)
+    assert any(d.key == "closer" for d in brain.on_scores(far, caller_spoke=True).decisions)
+
+
+def test_normal_codec_readings_do_not_outvote_competing_speech_in_history():
+    brain = TytoBrain()
+    feed(brain, make(codec_degradation=0.56), 30)
+    feed(brain, VOICES, 7)
+    assert brain.summary()["dominant"] == "interfering_speech"
+    feed(brain, make(codec_degradation=0.9, risk_score=0.7), 20)
+    assert brain.summary()["dominant"] == "codec_degradation"
+
+
+def test_quiet_mixed_speech_does_not_give_microphone_advice():
+    brain = TytoBrain()
+    mixed = make(risk_score=0.11, speaker_loudness=0.18, interfering_speech=0.65, speaker_reverb=0.87)
+    ticks = [brain.on_scores(mixed, caller_spoke=True) for _ in range(10)]
+    assert not any(d.say for tick in ticks for d in tick.decisions)
+
+
+def test_moderate_codec_score_cannot_hide_competing_speech_in_the_same_window():
+    brain = TytoBrain()
+    mixed = make(risk_score=0.54, interfering_speech=0.40, codec_degradation=0.65, speaker_reverb=0.87)
+    ticks = [brain.on_scores(mixed, caller_spoke=True) for _ in range(15)]
+    assert ticks[-1].cause == brain.summary()["dominant"] == "interfering_speech"
+    assert [t.nudge.key for t in ticks if t.nudge] == ["interfering_speech"]

@@ -1,6 +1,6 @@
 # Handoff: Tyto real-time demo
 
-Written 2026-12-13 for the next agent picking this up. Read this, then `README.md`
+Updated 2026-12-15 for the next agent picking this up. Read this, then `README.md`
 (architecture, how it decides, messages) and `DEMO.md` (the presenter script).
 
 ## State
@@ -12,25 +12,29 @@ Written 2026-12-13 for the next agent picking this up. Read this, then `README.m
   it where it is and do not work on it.
 - Commit, push or open a PR only when asked. Deploy this version only to
   `tyto-demo-stg` in the `tyto-demo` environment. See README for the checks.
-- `.venv/bin/python -m pytest` passed 120 tests.
+- `.venv/bin/python -m pytest` passed 140 tests.
 
-## Live rehearsal, December 13
+## Live rehearsal, December 15
 
-- Use Cascaded. In **Settings > Rehearsal input** select the mic or an effect.
-  During the call use **1** for voices, **2** for a crowd, **3** for dropouts,
-  **4** for quiet and **0** to go back to the mic. The effects change the audio
-  before scoring and recording. See `DEMO.md` for timing and recovery.
-- Tyto 1.2 is unchanged. The policy keeps up to five seconds of recent readings
-  and interruption evidence per call. Watch-only still scores without logging
-  decisions. Turning actions back on rechecks the room on the next reading.
-- On the regression set below, both replay methods produced no actions in the
-  ten quiet calls, including `-172339` and `-180545`. The four busy calls started
-  cleaning at 19, 15, 20 and 19 seconds. The previous range was 17 to 44 seconds.
-  The supporting metric now hides 0.03 below the ask threshold.
-- Scripted WebRTC calls checked both stacks. The clean card update went through,
-  the cafe activated cleaning, and the dropout card was held then updated.
-  Checked switching effects and turning actions back on in Chrome with a WAV mic.
-  Interruption attribution is an estimate. Test with the actual room and speakers.
+- Use **D > Stack > Cascaded**. Tuning is available before and during live
+  calls. The sample is read-only. See `DEMO.md` for the presenter script.
+- The stage and centered score keep the film styling. The rehearsal hints
+  explain voices, reflections and noise. Press **1** for voices,
+  **6** for reverb, **5** for a fan and **0** to restore the mic. **2**, **3**
+  and **4** still provide crowd, dropouts and a quiet mic. Effects change the
+  audio upstream of Tyto, both detectors, the agent and the recording.
+- Both agents run without Quail audio cleaning. Keep both speech detectors for
+  turn tracking and echo rejection. Tyto 1.2 is unchanged. The policy uses
+  recent caller and competing speech evidence to avoid attributing background
+  voices to the caller's mic distance. The page respects an empty cause.
+- Before and after replays with both caller estimates preserved risk scores.
+  All ten quiet calls stayed free of actions. The four busy calls activated
+  interruption protection at 19, 15, 20 and 19 seconds.
+- Scripted WebRTC calls on both stacks reached the card update in quiet
+  conditions, identified competing speech in the cafe, and held then updated
+  the card in the dropout scenario. Hosted checks covered audio, transcription,
+  scores and session isolation. Chrome with a WAV mic checked tuning before
+  and during a hosted call. Rehearse again on the actual sound system.
 
 ## Run
 
@@ -55,15 +59,11 @@ per call in the developer panel's Stack tab:
 `tyto_demo/brain.py` is the policy (pure Python, fully tested). `bot.py` builds the
 pipeline and carries each decision out. `web/app.js` only draws what the bot sends.
 
-## Done in the last two working days
+## Implementation notes
 
-1. Speech-to-speech agent. `CleanLiveLLM` wraps Pipecat's `OpenAILiveLLMService` with
-   Quail in front of the audio the model hears and reports the caller's turns
-   (`on_caller`). The model owns turns and barge-in, so Tyto has three levers there:
-   cleaning, text appended to the instructions (notes, repeat and confirm orders), and
-   the held `update_card` (called by a back-office text model through
-   `ResponsesDelegation`). The page sends `request_data: {agent}` with the offer;
-   `config` carries `agent` and `controls` so the panel greys out knobs the model owns.
+1. `DemoLiveLLM` wraps Pipecat's `OpenAILiveLLMService` and reports caller
+   turns. The model controls timing and interruptions. Tyto can add notes,
+   request clarification and hold the simulated card update.
 2. False decisions on clean, quiet calls. Three causes, each fixed and tested:
    - windows holding only the agent's echo: skipped from `ECHO_SHARE = 0.3` when the
      caller did not speak (VAD Voice Focus is the "caller spoke" signal, it does not
@@ -73,10 +73,9 @@ pipeline and carries each decision out. `web/app.js` only draws what the bot sen
 3. Risk score smoothing: `RISK_EMA_ALPHA = 0.2`, the dimensions stay at
    `SCORE_EMA_ALPHA = 0.3`. Do not lower the dimensions: at 0.2 the busy-room modes
    came 15 s or more later on real calls.
-4. Page: only the risk score shows. The supporting metric ("What Tyto hears") appears
-   while the risk is at or over the Settings threshold; alone, the score sits in the
-   centre of its row and slides left when the metric comes in (`.ty-reading.solo` in
-   `web/app.css`, toggled in `onScores`).
+4. The supporting metric appears at the ask threshold with a supported cause.
+   It hides when the cause clears or risk drops more than 0.03 below threshold.
+   Hover for an explanation. Loss and loudness are also in Settings.
 5. Turn handling: forced turn end 1.5 s after VAD Voice Focus hears the caller stop
    (`quiet_cap` in `tyto_demo/clean.py`), a `turn_end` decision in a busy room,
    "Start a new call" after a call, a recording stops when leaving the After view.
@@ -93,8 +92,7 @@ pipeline and carries each decision out. `web/app.js` only draws what the bot sen
   on private names of Pipecat 1.16.0. Pin the version.
 - Reply latency in the panel now counts from VAD Voice Focus going quiet, so cascaded
   totals read 0.3 to 0.5 s higher than before 2026-12-11.
-- The score is centred in the call column, not the whole screen. The owner has not
-  said which they meant.
+- Keep the original style and risk score centered in the call column.
 - The sample call (`scenario()` in `web/app.js`) is the launch film replayed with its
   own timing (first score at 5 s). It is not the live policy.
 
@@ -126,7 +124,7 @@ Copied from a session scratchpad so they survive. All run from the repo root.
 
 1. Run `tools/replay.py` on the clean and busy-room sets before the change.
 2. Change the rule, then replay the same files. Expect no decisions on the clean set
-   and cleaning and barge-in protection at about 15 to 20 s on the busy-room set.
+   and barge-in protection at about 15 to 20 s on the busy-room set.
 3. `pytest`, and add a test for the rule.
 4. Restart the bot, then `tools/caller.py card -q`, `cafe -q`, `cardhold -q`, and the
    same with `--live`.

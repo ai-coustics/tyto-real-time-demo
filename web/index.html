@@ -57,7 +57,6 @@
         <span class="ty-risk-b" id="risk-b">listening</span>
       </div>
       <div class="ty-dim off" id="dim">
-        <span class="ty-k">What Tyto hears</span>
         <div class="ty-dim-h"><span class="ty-dim-l" id="dim-l"></span><span class="ty-dim-v" id="dim-v"></span></div>
         <div class="ty-bar"><i id="dim-bar"></i></div>
       </div>
@@ -140,6 +139,8 @@
         <button data-mode="crowd"><kbd>2</kbd>Crowd</button>
         <button data-mode="dropouts"><kbd>3</kbd>Dropouts</button>
         <button data-mode="quiet"><kbd>4</kbd>Quiet</button>
+        <button data-mode="noise"><kbd>5</kbd>Noise</button>
+        <button data-mode="reverb"><kbd>6</kbd>Reverb</button>
       </div>
       <div class="app-field-s" id="effect-hint" aria-live="polite"></div>
       <div class="app-levels" id="levels" hidden>
@@ -154,7 +155,7 @@
     <div class="app-drawer-h">Developer<span>D to close</span></div>
     <div class="app-dev-tabs" id="dev-tabs"><button data-pane="turns" class="on">Turns</button><button data-pane="vad">VAD</button><button data-pane="stack">Stack</button></div>
     <div class="app-dev-knobs" data-pane="stack" hidden>
-      <label class="app-knob app-pick"><span>Agent, from the next call</span>
+      <label class="app-knob app-pick"><span id="agent-label">Agent, from the next call</span>
         <select id="k-agent"><option value="cascade">Cascaded: Flux, LLM, Aura-2</option><option value="live">Speech to speech: gpt-live-1.1</option></select></label>
       <dl class="app-dev-stack" id="dev-stack"></dl>
     </div>
@@ -183,10 +184,14 @@
         <input type="range" id="k-eot_timeout_ms" min="500" max="10000" step="250" value="5000"></label>
       <label class="app-knob"><span>Voice speed<i id="k-speed-by"></i><b id="k-speed-v"></b></span>
         <input type="range" id="k-speed" min="0.7" max="1.5" step="0.05" value="1"></label>
-      <label class="app-check"><input type="checkbox" id="k-clean"><span>Clean the audio the agent hears<i id="k-clean-by"></i></span></label>
-      <label class="app-check"><input type="checkbox" id="k-acts" checked><span>Tyto moves these</span></label>
+      <label class="app-knob"><span>Ask the caller at risk<b id="k-risk-v">0.40</b></span>
+        <input type="range" id="k-risk" min="0.30" max="0.50" step="0.01" value="0.40"></label>
+      <label class="app-check"><input type="checkbox" id="k-acts" checked><span>Tyto acts on the call</span></label>
+      <span class="app-field-s" id="agent-note"></span>
     </div>
-    <div class="app-dev-lat">
+    <span class="app-field-s" id="dev-status"></span>
+    <button id="dev-reset" class="app-link" hidden>Reset manual tuning</button>
+    <div class="app-dev-lat" id="dev-latency">
       <span class="app-dev-k">Reply latency, last turns</span>
       <table id="dev-lat"></table>
       <table id="dev-models"></table>
@@ -198,6 +203,6 @@
 
 <audio id="agent-audio" autoplay playsinline></audio>
 <audio id="player" preload="metadata"></audio>
-<script src="/web/app.js?v=20261214"></script>
+<script src="/web/app.js?v=20261215d"></script>
 </body>
 </html>

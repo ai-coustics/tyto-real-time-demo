@@ -15,7 +15,7 @@ The tap changes nothing by itself. It tells the page (``vad`` on a change,
 ``vadp`` with the probabilities ten times a second) and pushes a ``VoiceFrame``
 down the pipeline. What acts on those frames is chosen elsewhere: the barge-in
 strategy (``BargeInStrategy.source``) and the transcriber's end of turn
-(``CleanFluxSTT.end_from``). By default neither does, and Flux decides both.
+(``DemoFluxSTT.end_from``). Flux starts with both roles by default.
 """
 
 from __future__ import annotations

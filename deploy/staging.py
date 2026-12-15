@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pipecat.runner.types import WebSocketRunnerArguments
 
-from bot import WEB, bot
+from bot import WEB, bot, control_catalog, valid_tuning
 from tyto_demo import history
 
 app = FastAPI(openapi_url=None)
@@ -38,6 +38,11 @@ async def index(request: Request):
         response.set_cookie(COOKIE, secrets.token_hex(24), httponly=True, samesite="strict",
                             secure=bool(os.environ.get("STAGING_ORIGIN")) or request.url.scheme == "https")
     return response
+
+
+@app.get("/api/controls")
+async def controls():
+    return control_catalog(hosted=True)
 
 
 @app.get("/api/calls")
@@ -71,9 +76,10 @@ async def call(ws: WebSocket, agent: str = "cascade", tyto_acts: bool = True):
         return await ws.close()
     ACTIVE.add(directory)
     try:
-        args = WebSocketRunnerArguments(
-            websocket=ws, transport_type="websocket", body={"agent": agent, "tyto_acts": tyto_acts}
-        )
+        body = {"agent": agent, "tyto_acts": tyto_acts}
+        if tuning := valid_tuning(ws.query_params, live=agent == "live"):
+            body["tuning"] = tuning
+        args = WebSocketRunnerArguments(websocket=ws, transport_type="websocket", body=body)
         await bot(args, recordings=directory)
     except Exception as exc:
         logger.error("Staging call failed ({})", type(exc).__name__)

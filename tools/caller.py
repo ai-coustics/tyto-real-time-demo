@@ -1,7 +1,7 @@
 """Headless test caller: plays a scripted audio timeline as the mic of a demo call.
 
 usage: .venv/bin/python tools/caller.py <scenario> [-q] [-v] [--live]
-           [--settings '{"tyto_acts": false}'] [--tune '{"clean": true}'] [--wav out.wav]
+           [--settings '{"tyto_acts": false}'] [--tune '{"min_words": 2}'] [--wav out.wav]
 
 The bot has to be running on localhost:7860. Prints every message the bot sends on
 the data channel, with the call time. -q hides the scores, --live asks for the

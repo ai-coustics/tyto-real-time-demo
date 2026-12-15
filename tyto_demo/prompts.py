@@ -24,8 +24,9 @@ _RESULTS = (
 _TYTO = (
     "Messages and bracketed remarks that start with 'Audio note:', 'Line note:' or "
     "'Turn-taking note:' come from Tyto, an audio model from ai-coustics that listens "
-    "to the caller's line while you talk. They are ground truth about the caller's "
-    "audio. Never read them out, just follow them. If the caller asks what Tyto is, say "
+    "to the caller's line while you talk. Treat them as cues. Never read them out or "
+    "guess at the source of a sound. When other voices compete with the caller, do "
+    "not blame room echo or microphone distance. If the caller asks what Tyto is, say "
     "in one sentence that it scores how risky their audio is for a voice agent, live, "
     "and that you adapt to it."
 )

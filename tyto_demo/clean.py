@@ -1,44 +1,28 @@
-"""Clean the audio the transcriber hears, and nothing else.
+"""Deepgram Flux with optional turn timing from a voice activity detector.
 
-``CleanFluxSTT`` is Deepgram Flux with ai-coustics Quail Voice Focus in front of
-it. Quail keeps the main speaker and removes noise and other voices, so in a
-busy room Flux stops transcribing, and proposing turns for, the people behind
-the caller. Tyto turns it on and off (``brain.py``, the ``clean`` decision).
+Flux receives the same incoming audio as Tyto. The ``end_from`` setting lets
+Flux or a detector in ``voice.py`` decide when a turn ends. If the detector
+ends the turn first, we hand over the words Flux has so far and skip them
+when the final transcription arrives. Late words can still complete the turn.
 
-It can also end the caller's turn on a VAD's word instead of Flux's
-(``end_from``: "flux", or "ms" / "vf" from ``voice.py``). When that VAD hears
-the caller go quiet, the words Flux has so far are handed over as the turn and
-the turn stop is proposed, without waiting for Flux's own end of turn. Flux
-still finishes its turn later; what it repeats is left out, and anything new,
-because the caller was only pausing, becomes the next turn.
-
-Whoever ends the turn, there is a cap (``quiet_cap``, seconds, 0 for none): once
-VAD Voice Focus has heard the caller quiet for that long, the turn is handed
-over even if Flux still hears speech. Voices behind the caller otherwise keep a
-turn open for many seconds after the caller has finished.
-
-The enhancement happens inside the service, on the bytes on their way to
-Deepgram. Tyto and the recorder keep the incoming audio, including any
-rehearsal effects.
+With Flux in charge, ``quiet_cap`` limits how long background speech can hold
+the turn open after Voice Focus stops detecting the caller. Zero disables it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, AsyncGenerator
+from typing import Any
 
 from loguru import logger
 
-from pipecat.audio.filters.aic_filter import AICFilter
 from pipecat.frames.frames import (
     CancelFrame,
     EndFrame,
-    FilterEnableFrame,
     Frame,
     ProposedUserStartedSpeakingFrame,
     ProposedUserStoppedSpeakingFrame,
-    StartFrame,
     TranscriptionFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
@@ -47,7 +31,6 @@ from pipecat.utils.time import time_now_iso8601
 
 from tyto_demo.voice import VoiceFrame
 
-QUAIL_MODEL = "quail-vf-2.3-l-16khz"
 # After the VAD hears quiet, Flux gets this long to deliver the last word.
 QUIET_GRACE = 0.25
 # New words this soon after a hand-over, with no new voice, are the turn's last
@@ -60,12 +43,10 @@ def words_after(transcript: str, given: int) -> str:
     return " ".join(transcript.split()[given:]) if given else transcript
 
 
-class CleanFluxSTT(DeepgramFluxSTTService):
-    def __init__(self, *, license_key: str, model_id: str = QUAIL_MODEL, **kwargs):
+class DemoFluxSTT(DeepgramFluxSTTService):
+    def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self._enhancer = AICFilter(license_key=license_key, model_id=model_id)
-        self.cleaning = False
-        self.end_from = "flux"  # who ends the caller's turn: "flux", or a VAD: "ms", "vf"
+        self._end_from = "flux"  # who ends the caller's turn: "flux", or a VAD: "ms", "vf"
         self.quiet_cap = 1.5  # seconds of quiet from VAD Voice Focus that end any turn
         self._quiet = False  # the VAD in charge hears no voice right now
         self._quiet_timer: asyncio.Task | None = None
@@ -76,41 +57,30 @@ class CleanFluxSTT(DeepgramFluxSTTService):
         # they were only pausing. Fired just before the new turn is proposed.
         self._register_event_handler("on_caller_continues", sync=True)
 
-    async def start(self, frame: StartFrame):
-        await super().start(frame)
-        try:
-            await self._enhancer.start(self.sample_rate)
-            await self._apply()
-        except Exception as e:  # the call goes on with raw audio
-            logger.error(f"{self}: enhancement is off for this call: {e}")
-
     async def stop(self, frame: EndFrame):
         await self._cancel_quiet_timer()
         await super().stop(frame)
-        await self._enhancer.stop()
 
     async def cancel(self, frame: CancelFrame):
         await self._cancel_quiet_timer()
         await super().cancel(frame)
-        await self._enhancer.stop()
-
-    async def set_cleaning(self, on: bool) -> None:
-        """Enhance from now on, or pass the microphone through again."""
-        self.cleaning = on
-        await self._apply()
-
-    async def _apply(self) -> None:
-        # The model keeps running in bypass, so switching it in mid-call is seamless.
-        await self._enhancer.process_frame(FilterEnableFrame(enable=self.cleaning))
-
-    async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
-        audio = await self._enhancer.filter(audio)
-        if not audio:  # the enhancer is still filling a block
-            return
-        async for frame in super().run_stt(audio):
-            yield frame
 
     # -- end of turn on a VAD's word ------------------------------------------
+
+    @property
+    def end_from(self) -> str:
+        return self._end_from
+
+    @end_from.setter
+    def end_from(self, source: str) -> None:
+        if source == self._end_from:
+            return
+        # A pause reported by the previous detector cannot end the next turn.
+        self._end_from = source
+        self._quiet = False
+        if self._quiet_timer is not None:
+            self._quiet_timer.cancel()
+            self._quiet_timer = None
 
     async def _cancel_quiet_timer(self):
         timer, self._quiet_timer = self._quiet_timer, None
@@ -120,11 +90,13 @@ class CleanFluxSTT(DeepgramFluxSTTService):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         # The VAD in charge: the one picked to end turns, else Voice Focus for the cap.
         if isinstance(frame, VoiceFrame) and frame.model == (self.end_from if self.end_from != "flux" else "vf"):
-            self._quiet = not frame.on
+            source = self.end_from
             await self._cancel_quiet_timer()
-            wait = QUIET_GRACE if self.end_from != "flux" else self.quiet_cap
-            if self._quiet and wait > 0:
-                self._quiet_timer = self.create_task(self._end_turn_on_quiet(wait))
+            if source == self.end_from:
+                self._quiet = not frame.on
+                wait = QUIET_GRACE if source != "flux" else self.quiet_cap
+                if self._quiet and wait > 0:
+                    self._quiet_timer = self.create_task(self._end_turn_on_quiet(wait))
         await super().process_frame(frame, direction)
 
     async def _end_turn_on_quiet(self, wait: float) -> None:

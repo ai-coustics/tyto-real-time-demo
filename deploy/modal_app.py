@@ -13,7 +13,7 @@ def cache_models():
 
     cache = Path.home() / ".cache/pipecat/aic-models"
     cache.mkdir(parents=True, exist_ok=True)
-    for model in ("tyto-1.2-l-16khz", "quail-vf-2.3-l-16khz", "vad-ms-2.1-xxs-16khz", "vad-vf-2.1-s-16khz"):
+    for model in ("tyto-1.2-l-16khz", "vad-ms-2.1-xxs-16khz", "vad-vf-2.1-s-16khz"):
         Model.download(model, str(cache))
 
 

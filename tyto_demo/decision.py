@@ -150,6 +150,9 @@ NO_POLARITY = frozenset({"speaker_loudness"})
 
 # A dimension must be at least this elevated before it can be named as the cause.
 MIN_EXPLANATION_VALUE = 0.30
+# Normal WebRTC audio can score 0.45 to 0.60. Exclude it before ranking
+# causes so it cannot hide a competing voice or a dropout.
+CODEC_TRIP = 0.70
 
 # Tyto Risk Score bands from the docs: <0.30 good, 0.30-0.50 warn, >0.50 bad.
 COMPOSITE_TH = (0.30, 0.50)
@@ -219,10 +222,10 @@ EXPLANATIONS = (
         "key": "speaker_reverb",
         "thr": THRESHOLDS["speaker_reverb"][1],
         "text": (
-            "Sorry, you sound far from the microphone. Could you move closer, or come "
+            "Your voice sounds a little echoey. Could you move closer to the mic or come "
             "off speakerphone?"
         ),
-        "room": "the caller sounds far from the microphone, in an echoey room",
+        "room": "room reflections that make the caller's voice linger",
         "advice": (
             "Word endings may be smeared, so confirm names and numbers by repeating "
             "them back."
@@ -246,7 +249,7 @@ NOISY_KEYS = ("noise", "interfering_speech")
 NOISY_TRIP = 0.45
 # Noise only counts when the risk score agrees. A quiet room with a laptop fan or
 # an open microphone reads noise 0.45-0.62 while risk stays under 0.12: nothing
-# there needs cleaning. The noise demo clip reads risk 0.2-0.35.
+# there calls for a change. The noise demo clip reads risk 0.2-0.35.
 NOISE_AGREE = 0.20
 
 
@@ -255,7 +258,7 @@ NOISE_AGREE = 0.20
 # --------------------------------------------------------------------------- #
 
 
-def strongest_cause(scores: Scores, actionable_only: bool = False) -> dict | None:
+def strongest_cause(scores: Scores, actionable_only: bool = False, *, allow_reverb: bool = True) -> dict | None:
     """The single dominant problem, or None if nothing is clearly elevated.
 
     A dimension qualifies only when it is past its red cutoff *and* above
@@ -269,7 +272,15 @@ def strongest_cause(scores: Scores, actionable_only: bool = False) -> dict | Non
     for rule in EXPLANATIONS:
         if actionable_only and not rule["text"]:
             continue
+        # Other speakers can sound distant or reverberant. Their presence is
+        # evidence of competing speech, not of the caller's microphone distance.
+        if rule["key"] == "speaker_reverb" and (
+            not allow_reverb or scores.interfering_speech > THRESHOLDS["interfering_speech"][1]
+        ):
+            continue
         value = getattr(scores, rule["key"])
+        if rule["key"] == "codec_degradation" and value < CODEC_TRIP:
+            continue
         if value <= rule["thr"] or value < MIN_EXPLANATION_VALUE:
             continue
         severity = (value - rule["thr"]) / max(1e-6, 1 - rule["thr"])
@@ -279,13 +290,13 @@ def strongest_cause(scores: Scores, actionable_only: bool = False) -> dict | Non
     return best
 
 
-def room_state_summary(scores: Scores) -> str:
+def room_state_summary(scores: Scores, *, cause: dict | None = None) -> str:
     """The one-sentence Aware room note, or "" when the room sounds clean.
 
     Says nothing at all unless one cause clearly dominates, so the agent is not
     fed vague acoustic chatter.
     """
-    cause = strongest_cause(scores)
+    cause = cause or strongest_cause(scores)
     if not cause:
         return ""
     risk = scores.risk_score
@@ -343,11 +354,11 @@ class EnvMonitor:
         self.threshold = threshold  # live-adjustable risk gate
         self._streak: dict[str, int] = {}
 
-    def evaluate(self, scores: Scores) -> Nudge | None:
+    def evaluate(self, scores: Scores, *, allow_reverb: bool = True) -> Nudge | None:
         if scores.risk_score < COMPOSITE_CLEAR:
             self._streak = {}
             return None
-        cause = strongest_cause(scores, actionable_only=True)
+        cause = strongest_cause(scores, actionable_only=True, allow_reverb=allow_reverb)
         if not cause:
             self._streak = {}
             return None

@@ -2,31 +2,29 @@
 
 The cascaded agent, the default:
 
-    browser mic ─ WebRTC ─> [Quail] Flux (STT, turns) ─> barge-in ─> trust ─> gpt-5.4-mini ─> Aura-2 ─ WebRTC ─> browser
-                    │           ▲                           ▲          ▲      ▲  update_card    ▲
-                    │           │ clean, wait               │ words    │      │ notes, hold     │ pace, asks
-                    └─> Tyto 1.2 scores the input every second ─> TytoBrain (tyto_demo/brain.py)
+    microphone ─> Flux (STT, turns) ─> barge-in ─> trust ─> gpt-5.4-mini ─> Aura-2 ─> browser
+           └─> Tyto 1.2 scores the input every second ─> TytoBrain (tyto_demo/brain.py)
 
 The speech-to-speech agent, picked per call in the developer panel (the page sends
 ``agent: "live"`` with its offer). One model listens and speaks, and owns the turns:
 
-    browser mic ─ WebRTC ─> [Quail] gpt-live-1.1 ─ WebRTC ─> browser      (tyto_demo/live.py)
-                    │           ▲        ▲    └─ delegates update_card to a text model
-                    │           │ clean  │ notes, asks, hold
-                    └─> Tyto 1.2 ─> TytoBrain
+    microphone ─> gpt-live-1.1 ─> browser      (tyto_demo/live.py)
+           └─> Tyto 1.2 ─> TytoBrain
 
 Tyto scores the incoming microphone audio, including any optional rehearsal effects.
 The policy in ``brain.py`` turns each score into decisions. This file carries
 them out on the pipeline. The full list is at the top of ``brain.py``.
 
-The browser page (web/) is a thin client. Everything it shows arrives as JSON on
-the WebRTC data channel; the message shapes are listed in the README.
+The browser reads available controls before connecting. It receives call events
+over WebRTC locally or a WebSocket on staging.
 
 Run:  .venv/bin/python bot.py     then open http://localhost:7860
 """
 
 import asyncio
+import math
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -66,9 +64,9 @@ from pipecat.workers.runner import WorkerRunner
 from tyto_demo import history
 from tyto_demo.barge_in import BargeInStrategy
 from tyto_demo.brain import Decision, TytoBrain
-from tyto_demo.clean import QUAIL_MODEL, CleanFluxSTT
+from tyto_demo.clean import DemoFluxSTT
 from tyto_demo.decision import BARGE_IN_WORDS, FIRST_SCORE_SECONDS, HOP_SECONDS, WINDOW_SECONDS, Scores
-from tyto_demo.live import LIVE_MODEL, LIVE_VOICE, TOOLS_MODEL, CleanLiveLLM, trust_note
+from tyto_demo.live import LIVE_MODEL, LIVE_VOICE, TOOLS_MODEL, DemoLiveLLM, trust_note
 from tyto_demo.prompts import (
     CARD_RESULTS,
     GREETING,
@@ -119,6 +117,19 @@ KNOBS = {
 # Who decides that speech stops the agent, and that the caller's turn is over:
 # Flux (the default for both), or one of the two ai-coustics VADs.
 SOURCES = {"flux": "Flux", **VAD_NAMES}
+VAD_DEFAULTS = {"vad_threshold": 0.7, "vad_start": 0.2, "vad_stop": 0.3}
+CASCADE_DEFAULTS = {
+    **VAD_DEFAULTS, **FLUX_TURNS[False],
+    "llm": LLM_MODEL, "speed": VOICE_SPEED[False], "min_words": BARGE_IN_WORDS["eager"],
+    "barge_from": "flux", "end_from": "flux", "quiet_cap": 1.5,
+}
+# A mode only borrows its own controls. When it ends, restore the presenter's values.
+MODE_CONTROLS = {
+    "barge_in": {"barge_from": "flux", "min_words": BARGE_IN_WORDS["patient"]},
+    "turn_end": {"end_from": "vf"},
+    "brief": {"speed": VOICE_SPEED[True]},
+    "wait": FLUX_TURNS[True],
+}
 
 # Pipecat 1.16.0 scores every 5 s and has no option to change that, so this overrides
 # the observer's private interval. Tyto still scores the latest 5 s, just every second.
@@ -135,11 +146,10 @@ def stack(model: str) -> list[list[str]]:
     return [
         ["Framework", "Pipecat 1.16, SmallWebRTC"],
         ["STT + turns", "Deepgram Flux, flux-general-en"],
-        ["VAD", f"{VAD_MODELS['ms']} and {VAD_MODELS['vf']} on the raw mic, acting only if picked"],
+        ["VAD", f"{VAD_MODELS['ms']} and {VAD_MODELS['vf']} detect speech and pauses"],
         ["LLM", f"{model}, {llm_note(model)}"],
         ["TTS", "Aura-2, aura-2-helena-en"],
         ["Tyto", f"tyto-1.2-l-16khz, {WINDOW_SECONDS:g} s window per {HOP_SECONDS:g} s"],
-        ["Cleaning", f"{QUAIL_MODEL}, STT path only"],
     ]
 
 
@@ -149,10 +159,53 @@ def live_stack() -> list[list[str]]:
         ["Framework", "Pipecat 1.16, SmallWebRTC"],
         ["Speech to speech", f"OpenAI {LIVE_MODEL}, voice {LIVE_VOICE}: hears, speaks and takes turns by itself"],
         ["Tools", f"{TOOLS_MODEL}, delegated to by the live model, calls update_card"],
-        ["VAD", f"{VAD_MODELS['ms']} and {VAD_MODELS['vf']} on the raw mic, watching only"],
+        ["VAD", f"{VAD_MODELS['ms']} and {VAD_MODELS['vf']} monitor speech and pauses"],
         ["Tyto", f"tyto-1.2-l-16khz, {WINDOW_SECONDS:g} s window per {HOP_SECONDS:g} s"],
-        ["Cleaning", f"{QUAIL_MODEL}, on the audio the model hears"],
     ]
+
+
+def agent_controls(*, live: bool, hosted: bool, model: str = LLM_MODEL) -> dict:
+    """The page uses the same control list before and during a call."""
+    rows = live_stack() if live else stack(model)
+    if hosted:
+        rows[0][1] = "Pipecat 1.16, WebSocket audio"
+    return {
+        "controls": sorted(VAD_DEFAULTS if live else CASCADE_DEFAULTS),
+        "defaults": {**VAD_DEFAULTS, "llm": LIVE_MODEL} if live else CASCADE_DEFAULTS.copy(),
+        "sources": [] if live else [[k, v] for k, v in SOURCES.items()],
+        "llms": [[LIVE_MODEL, "speech to speech"]] if live else [[m, llm_note(m)] for m in LLMS],
+        "stack": rows,
+    }
+
+
+def control_catalog(*, hosted: bool) -> dict:
+    return {name: agent_controls(live=name == "live", hosted=hosted) for name in ("cascade", "live")}
+
+
+def valid_tuning(changes, *, live: bool) -> dict:
+    """Accept a WebRTC offer, socket query or live edit using the same allowlist."""
+    if not isinstance(changes, Mapping):
+        return {}
+    wanted = {}
+    for knob in VAD_DEFAULTS if live else CASCADE_DEFAULTS:
+        if knob not in changes:
+            continue
+        value = changes[knob]
+        if knob in KNOBS:
+            if isinstance(value, bool):
+                continue
+            try:
+                value = float(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(value):
+                continue
+            low, high = KNOBS[knob]
+            value = min(high, max(low, value))
+            wanted[knob] = int(value) if knob in ("min_words", "eot_timeout_ms") else round(value, 2)
+        elif isinstance(value, str) and value in (LLMS if knob == "llm" else SOURCES):
+            wanted[knob] = value
+    return wanted
 
 
 class RollingTytoObserver(AICTytoObserver):
@@ -196,38 +249,40 @@ async def bot(runner_args: RunnerArguments, *, recordings: Path = history.RECORD
     # Which agent takes the call: the page sends it with the offer.
     asked = runner_args.body if isinstance(runner_args.body, dict) else {}
     live = asked.get("agent") == "live"
+    # Construct the services with the selected settings so the greeting uses them.
+    tuning = agent_controls(live=live, hosted=hosted)["defaults"]
+    tuning.update(valid_tuning(asked.get("tuning"), live=live))
+    manual = tuning.copy()
 
-    # Both ai-coustics VADs listen to the raw microphone. They act on the call only
-    # when the developer panel picks one for barge-in or for the end of a turn.
+    # The voice detectors observe the input without altering it.
     voice = VoiceTap(send, license_key=key)
+    voice.threshold, voice.start, voice.stop = tuning["vad_threshold"], tuning["vad_start"], tuning["vad_stop"]
     stt = tts = barge_in = None
     if live:
-        # One model hears and speaks, and takes its own turns. Quail sits in front
-        # of it, off until Tyto hears noise or other voices.
-        llm = CleanLiveLLM(
-            license_key=key,
+        llm = DemoLiveLLM(
             api_key=os.environ["OPENAI_API_KEY"],
             tools_instruction=LIVE_TOOLS_INSTRUCTION,
-            settings=CleanLiveLLM.Settings(model=LIVE_MODEL, voice=LIVE_VOICE, system_instruction=LIVE_INSTRUCTION),
+            settings=DemoLiveLLM.Settings(model=LIVE_MODEL, voice=LIVE_VOICE, system_instruction=LIVE_INSTRUCTION),
         )
         turns = ExternalUserTurnStrategies(enable_interruptions=False)
     else:
-        # Flux transcribes and proposes where the caller's turns start and end. Quail
-        # sits in front of it, off until Tyto hears noise or other voices.
-        stt = CleanFluxSTT(license_key=key, api_key=os.environ["DEEPGRAM_API_KEY"])
+        stt = DemoFluxSTT(
+            api_key=os.environ["DEEPGRAM_API_KEY"],
+            settings=DeepgramFluxSTTSettings(eot_threshold=tuning["eot_threshold"], eot_timeout_ms=tuning["eot_timeout_ms"]),
+        )
+        stt.end_from, stt.quiet_cap = tuning["end_from"], tuning["quiet_cap"]
+        effort = LLMS[tuning["llm"]]
         llm = OpenAILLMService(
             api_key=os.environ["OPENAI_API_KEY"],
             settings=OpenAILLMService.Settings(
-                model=LLM_MODEL,
+                model=tuning["llm"],
                 system_instruction=SYSTEM_INSTRUCTION,
-                # A reasoning model: without this the caller waits 5 s or more for each reply.
-                extra={"reasoning_effort": LLMS[LLM_MODEL]},
+                extra={"reasoning_effort": effort} if effort else {},
             ),
         )
-        tts = DeepgramTTSService(api_key=os.environ["DEEPGRAM_API_KEY"])
-        # Whether a proposed turn may stop the agent is our call: Tyto sets how much
-        # speech it takes.
-        barge_in = BargeInStrategy(min_words=BARGE_IN_WORDS["eager"])
+        tts = DeepgramTTSService(api_key=os.environ["DEEPGRAM_API_KEY"], settings=DeepgramTTSSettings(speed=tuning["speed"]))
+        barge_in = BargeInStrategy(min_words=tuning["min_words"])
+        barge_in.source = tuning["barge_from"]
         turns = UserTurnStrategies(start=[barge_in], stop=[ExternalUserTurnStopStrategy()])
 
     tyto = RollingTytoObserver(license_key=key)
@@ -239,6 +294,8 @@ async def bot(runner_args: RunnerArguments, *, recordings: Path = history.RECORD
         context, user_params=LLMUserAggregatorParams(user_turn_strategies=turns)
     )
     agent_line = AgentLine(send, timed=live)
+    if not live:
+        agent_line.pace = SECONDS_PER_CHAR / tuning["speed"]
 
     def on_untrusted_turn(decision: Decision, heard: str) -> None:
         logger.info(f"Tyto {decision.key}: {decision.why} Heard: {heard!r}")
@@ -284,47 +341,21 @@ async def bot(runner_args: RunnerArguments, *, recordings: Path = history.RECORD
         send({"type": "floor", "who": "agent", "ev": "shield"})  # the strip marks this line
         await worker.queue_frames([InterruptionFrame(), line])
 
-    # What the knobs are set to right now. Flux and Aura start on their own defaults.
-    # The live model has no turn-taking knobs: only cleaning, and the VADs that watch.
-    tuning = {"clean": False, "llm": LIVE_MODEL, "vad_threshold": voice.threshold, "vad_start": voice.start, "vad_stop": voice.stop}
-    if not live:
-        tuning.update(min_words=0, **FLUX_TURNS[False], speed=VOICE_SPEED[False], llm=LLM_MODEL)
-        tuning.update(barge_from="flux", end_from="flux", quiet_cap=stt.quiet_cap)
-
     def config() -> dict:
         model = tuning["llm"]
-        rows = live_stack() if live else stack(model)
-        if hosted:
-            rows[0][1] = "Pipecat 1.16, WebSocket audio"
         return {
             "type": "config",
             "agent": "live" if live else "cascade",
             "backend": f"{model} · speech to speech" if live else f"flux · {model} · aura-2",
-            "stack": rows,
-            "knobs": KNOBS,
-            "controls": sorted(k for k in tuning if not (live and k == "llm")),  # what the developer panel can move on this call
-            "llms": [[model, "speech to speech"]] if live else [[m, llm_note(m)] for m in LLMS],
-            "sources": [[k, v] for k, v in SOURCES.items()],
+            "knobs": {k: bounds for k, bounds in KNOBS.items() if k in tuning},
+            **agent_controls(live=live, hosted=hosted, model=model),
         }
 
-    async def tune(by: str, **changes) -> None:
+    async def tune(by: str, changes: dict) -> None:
         """Move turn-taking knobs mid-call and tell the page. ``by`` is "tyto" or "you"."""
-        wanted = {}
-        for knob, value in changes.items():
-            if knob not in tuning:  # not a knob of this agent
-                continue
-            if knob == "clean":
-                wanted[knob] = bool(value)
-            elif knob == "llm":
-                if value in LLMS:
-                    wanted[knob] = value
-            elif knob in ("barge_from", "end_from"):
-                if value in SOURCES:
-                    wanted[knob] = value
-            elif knob in KNOBS:
-                low, high = KNOBS[knob]
-                value = min(high, max(low, float(value)))
-                wanted[knob] = int(value) if knob in ("min_words", "eot_timeout_ms") else round(value, 2)
+        wanted = valid_tuning(changes, live=live)
+        if by == "you":
+            manual.update(wanted)
         changed = {k for k, v in wanted.items() if tuning[k] != v}
         tuning.update(wanted)
         if changed & {"min_words", "barge_from"}:
@@ -335,8 +366,6 @@ async def bot(runner_args: RunnerArguments, *, recordings: Path = history.RECORD
             stt.end_from, stt.quiet_cap = tuning["end_from"], tuning["quiet_cap"]
         if changed & {"vad_threshold", "vad_start", "vad_stop"}:
             voice.threshold, voice.start, voice.stop = tuning["vad_threshold"], tuning["vad_start"], tuning["vad_stop"]
-        if "clean" in changed:
-            await (llm if live else stt).set_cleaning(tuning["clean"])
         if changed & {"eot_threshold", "eot_timeout_ms"}:
             turns = DeepgramFluxSTTSettings(eot_threshold=tuning["eot_threshold"], eot_timeout_ms=tuning["eot_timeout_ms"])
             await worker.queue_frames([STTUpdateSettingsFrame(delta=turns, service=stt)])
@@ -359,16 +388,9 @@ async def bot(runner_args: RunnerArguments, *, recordings: Path = history.RECORD
         """One decision from the policy, applied to the pipeline and shown on the page."""
         logger.info(f"Tyto decision: {decision.key} on={decision.on} | {decision.why}")
         send(decision.message())
-        if decision.key == "clean":
-            await tune("tyto", clean=bool(decision.on))
-        elif decision.key == "barge_in":
-            await tune("tyto", min_words=BARGE_IN_WORDS["patient" if decision.on else "eager"])
-        elif decision.key == "wait":
-            await tune("tyto", **FLUX_TURNS[bool(decision.on)])
-        elif decision.key == "turn_end":
-            await tune("tyto", end_from="vf" if decision.on else "flux")
-        elif decision.key == "brief":
-            await tune("tyto", speed=VOICE_SPEED[bool(decision.on)])
+        if not live and decision.key in MODE_CONTROLS:
+            mode = MODE_CONTROLS[decision.key]
+            await tune("tyto", mode if decision.on else {k: manual[k] for k in mode})
         if decision.say:
             await say(decision.say)
 
@@ -404,7 +426,7 @@ async def bot(runner_args: RunnerArguments, *, recordings: Path = history.RECORD
         if tick.skipped:
             return
         score_times.append(audio_secs)
-        send({"type": "scores", "scores": s.as_dict(), "room": tick.room, "vad": tick.profile})
+        send({"type": "scores", "scores": s.as_dict(), "cause": tick.cause, "room": tick.room, "vad": tick.profile})
 
         # The agent reads these before its next reply.
         for note in tick.notes:
@@ -556,13 +578,10 @@ async def bot(runner_args: RunnerArguments, *, recordings: Path = history.RECORD
             if "tyto_acts" in message and bool(message["tyto_acts"]) != brain.acting:
                 brain.acting = bool(message["tyto_acts"])
                 if not brain.acting:  # back to the plain agent
-                    await tune("you", min_words=BARGE_IN_WORDS["eager"], clean=False, **FLUX_TURNS[False], speed=VOICE_SPEED[False], end_from="flux")
+                    await tune("you", manual)
             logger.info(f"Settings: ask at {brain.nudge_threshold:.2f}, Tyto acts: {brain.acting}")
         elif message.get("type") == "tune":  # the developer panel
-            try:
-                await tune("you", **{k: v for k, v in message.items() if k in tuning})
-            except (TypeError, ValueError):
-                logger.warning("Ignored an invalid tuning message")
+            await tune("you", message)
 
     if not hosted:
         transport.event_handler("on_app_message")(on_app_message)
@@ -572,6 +591,8 @@ async def bot(runner_args: RunnerArguments, *, recordings: Path = history.RECORD
         send({"type": "status", "state": "live", "label": "Live"})
         send(config())
         send({"type": "tuning", **tuning, "by": "start", "changed": []})
+        if not live:
+            send({"type": "floor", "who": "user", "ev": "rule", "words": tuning["min_words"]})
         context.add_message({"role": "developer", "content": GREETING})
         await worker.queue_frames([LLMRunFrame()])
 
@@ -606,6 +627,10 @@ def add_routes():
     @app.get("/", include_in_schema=False)
     async def index():
         return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/controls")
+    async def controls():
+        return control_catalog(hosted=False)
 
     @app.get("/api/calls")
     async def calls():

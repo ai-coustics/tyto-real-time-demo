@@ -22,6 +22,8 @@ function strongestCause(s) {
   let best = null, sev = 0;
   for (const c of CAUSES) {
     const v = s[c.key], thr = TH[c.key][1];
+    if (c.key === 'speaker_reverb' && s.interfering_speech > TH.interfering_speech[1]) continue;
+    if (c.key === 'codec_degradation' && v < 0.70) continue;
     if (v <= thr || v < MIN_EXPLANATION) continue;
     const x = (v - thr) / Math.max(1e-6, 1 - thr);
     if (x > sev) { best = { key: c.key, value: v }; sev = x; }
@@ -45,8 +47,13 @@ function resetLive() {
   $('head').classList.remove('gone'); $('stamp').className = 'ty-stamp'; $('say').hidden = true; $('note').textContent = '';
   $('risk-n').textContent = '-.--'; $('risk-b').textContent = 'listening'; $('risk').style.setProperty('--tone', 'var(--ink-3)');
   $('dim').classList.add('off'); $('reading').classList.add('solo');
+  for (const k of ['ms', 'vf']) {
+    $('vad-' + k).classList.remove('on');
+    $('vad-' + k + '-bar').style.width = '0%';
+    $('vad-' + k + '-v').textContent = '-.--';
+  }
   renderForce(); restHero(); $('turns').hidden = true; $('levels').hidden = true;
-  renderRule(); renderLat(); syncKnobs(); renderInput();
+  prepareKnobs(); renderRule(); renderLat(); renderInput();
 }
 
 function handle(m) {
@@ -54,13 +61,15 @@ function handle(m) {
     case 'status':
       S.live = m.state === 'live'; $('live').classList.toggle('off', !S.live);
       S.sample = m.label === 'Sample'; renderInput();
+      // The local WebRTC answer can arrive well before the data channel opens.
+      if (S.live && S.connecting) setCallUi('live'); else syncKnobs();
       $('live-l').textContent = S.live ? (m.label === 'Sample' ? 'Sample call' : 'Live call') : (m.label || 'Disconnected');
       if (S.live) { S.startedAt = now(); $('head').classList.add('gone'); restHero(); startTurns(); }
       break;
     case 'config': $('model').textContent = m.backend; S.agent = m.agent || 'cascade'; controls = m.controls || null; renderRule(); syncKnobs(); if (m.stack) renderStack(m.stack); if (m.llms) renderLlms(m.llms); if (m.sources) renderSources(m.sources); break;
     case 'ttfb': if (S.ttfb[m.svc] == null) S.ttfb[m.svc] = m.s; break;      // the first one after your turn ended
     case 'tuning': onTuning(m); break;
-    case 'scores': onScores(m.scores); break;
+    case 'scores': onScores(m.scores, m.cause); break;
     case 'rehearsal': inputMode = m.mode; renderInput(); break;
     case 'transcript': onTranscript(m.who, m.text, m.final, m.replace); break;
     case 'decision': onDecision(m); break;
@@ -73,9 +82,11 @@ function handle(m) {
   }
 }
 
-function onScores(s) {
+function onScores(s, key) {
   const first = !S.scores; S.scores = s; S.series.push({ t: (now() - S.startedAt) / 1000, risk: s.risk_score });
-  const c = strongestCause(s);
+  // A live call includes the bot's assessment across recent readings. Only
+  // scripted and older clients need to estimate it from a single score.
+  const c = key === undefined ? strongestCause(s) : key ? {key, value: s[key]} : null;
   const agent = S.floor.agent.at(-1);
   if (agent && agent.b == null && s.interfering_speech > TH.interfering_speech[1]) agent.voices = true;
   if (c) S.causeTotals[c.key] = (S.causeTotals[c.key] || 0) + 1;
@@ -83,15 +94,16 @@ function onScores(s) {
   const rb = band(s.risk_score);
   $('risk').style.setProperty('--tone', tone(rb));
   $('risk-n').textContent = s.risk_score.toFixed(2); $('risk-b').textContent = rb + ' risk';
-  // Keep the reading still when risk hovers around the threshold. This is display-only.
-  const risky = s.risk_score >= settings.nudge_threshold - (S.dimKey ? 0.03 : 0);
-  if (!risky) S.dimKey = null;
-  $('dim').classList.toggle('off', !risky); $('reading').classList.toggle('solo', !risky);   // alone, the score sits in the centre
-  if (risky) {
-    S.dimKey = c ? c.key : CAUSES.reduce((a, b) => (s[b.key] > s[a.key] ? b : a)).key;
-    const v = s[S.dimKey], db = band(v, TH[S.dimKey]);
-    $('dim').style.setProperty('--tone', tone(db));
-    $('dim-l').textContent = LABEL[S.dimKey]; $('dim-v').textContent = v.toFixed(2); $('dim-bar').style.width = Math.max(2, v * 100).toFixed(1) + '%';
+  // Keep the existing slide and 0.03 release margin. Without a supported
+  // cause, leave the risk centred instead of guessing from the largest score.
+  const showCause = !!c && s.risk_score >= settings.nudge_threshold - (S.dimKey ? 0.03 : 0);
+  S.dimKey = showCause ? c.key : null;
+  $('dim').classList.toggle('off', !showCause); $('reading').classList.toggle('solo', !showCause);
+  if (showCause) {
+    $('dim').style.setProperty('--tone', tone(band(c.value, TH[c.key])));
+    $('dim-l').textContent = LABEL[c.key]; $('dim-v').textContent = c.value.toFixed(2);
+    $('dim-bar').style.width = Math.max(2, c.value * 100).toFixed(1) + '%';
+    $('dim').title = WHY[c.key];
   }
   if (!S.sample) {
     $('levels').hidden = false;
@@ -205,8 +217,13 @@ const mmss = (sec) => String(Math.floor(sec / 60)).padStart(2, '0') + ':' + Stri
 // 3. After the call: rank calls by mean risk; open one to see risk over time
 // ---------------------------------------------------------------------------
 const DEGRADED = 0.30, FLAG_FRACTION = 0.20;   // as tyto_demo/brain.py
-const WHY = { interfering_speech: 'mostly interfering speech: other voices near the caller', packet_loss: 'mostly packet loss: the line dropped out',
-  noise: 'mostly background noise', codec_degradation: 'mostly codec compression on the line', speaker_reverb: 'mostly reverb: the caller was far from the microphone' };
+const WHY = {
+  interfering_speech: 'Other voices compete with yours, like a nearby conversation or a TV.',
+  speaker_reverb: 'Sound bounces off walls and lingers between words.',
+  noise: 'Background sounds like a fan or traffic can cover up your words.',
+  packet_loss: 'Parts of the audio dropped out.',
+  codec_degradation: 'Compression reduced audio detail.',
+};
 const WAVE_W = 1412;
 function summarize(name, series, causeTotals) {       // for a call the bot did not save (the sample call)
   const risks = series.map((x) => x.risk), n = Math.max(1, risks.length);
@@ -483,6 +500,8 @@ const saved = JSON.parse(localStorage.getItem('tyto-demo-settings') || '{}');
 const settings = { nudge_threshold: saved.nudge_threshold || 0.40, tyto_acts: saved.tyto_acts !== false, agent: saved.agent === 'live' ? 'live' : 'cascade' };
 
 function setCallUi(state) {            // 'idle' | 'connecting' | 'live'
+  S.connecting = state === 'connecting';
+  syncKnobs();
   $('b-call').disabled = state !== 'idle'; $('b-call').textContent = state === 'connecting' ? 'Connecting…' : 'Start call';
   $('b-sample').hidden = state !== 'idle'; $('b-hangup').hidden = state === 'idle';
 }
@@ -522,7 +541,7 @@ async function startSocketCall(call) {
   await Promise.all([capture.resume(), playback.resume(), capture.audioWorklet.addModule('/web/mic.js')]);
   if (S !== call) return;
   tap = new AudioWorkletNode(capture, 'mic', { numberOfOutputs: 0 });
-  const params = new URLSearchParams({ agent: settings.agent, tyto_acts: settings.tyto_acts });
+  const params = new URLSearchParams({ agent: settings.agent, tyto_acts: settings.tyto_acts, ...manual[settings.agent] });
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(protocol + '//' + location.host + '/ws?' + params);
   dc = socket;
@@ -543,7 +562,6 @@ async function startSocketCall(call) {
       clearTimeout(deadline);
       sendToBot({ type: 'settings', ...settings, rehearsal: inputMode });
       capture.createMediaStreamSource(mic).connect(tap);
-      setCallUi('live');
     }
     handle(message);
   };
@@ -572,23 +590,24 @@ async function startCall() {
     pc.ontrack = (e) => { $('agent-audio').srcObject = e.streams[0] || new MediaStream([e.track]); $('agent-audio').play().catch(() => {}); };
     pc.onconnectionstatechange = () => { if (pc === conn && ['failed', 'closed'].includes(conn.connectionState)) onEnded({ text: 'Disconnected' }); };
     dc = pc.createDataChannel('demo', { ordered: true });
-    dc.onopen = () => { pingTimer = setInterval(() => { if (dc && dc.readyState === 'open') dc.send('ping: ' + Date.now()); }, 1000);
+    dc.onopen = () => { if (pc !== conn) return;
+      pingTimer = setInterval(() => { if (dc && dc.readyState === 'open') dc.send('ping: ' + Date.now()); }, 1000);
       sendToBot({ type: 'settings', ...settings, rehearsal: inputMode }); };
     dc.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch (err) { return; }
       if (m.type === 'signalling') { if (m.message && m.message.type === 'peerLeft') onEnded({ text: 'Call ended' }); return; }
       if (pc === conn) handle(m); };
-    await pc.setLocalDescription(await pc.createOffer());
+    await conn.setLocalDescription(await conn.createOffer());
     await new Promise((done) => {      // send the offer with its candidates in it
-      if (pc.iceGatheringState === 'complete') return done();
+      if (conn.iceGatheringState === 'complete') return done();
       const t = setTimeout(done, 2000);
-      pc.addEventListener('icegatheringstatechange', () => { if (pc && pc.iceGatheringState === 'complete') { clearTimeout(t); done(); } });
+      conn.addEventListener('icegatheringstatechange', () => { if (conn.iceGatheringState === 'complete') { clearTimeout(t); done(); } });
     });
+    if (pc !== conn) return;
     const res = await fetch('/api/offer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type, request_data: { agent: settings.agent, tyto_acts: settings.tyto_acts } }) });
+      body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type, request_data: { agent: settings.agent, tyto_acts: settings.tyto_acts, tuning: manual[settings.agent] } }) });
     if (!res.ok) throw new Error('offer refused: ' + res.status);
-    await pc.setRemoteDescription(await res.json());
-    setCallUi('live');
-  } catch (e) { console.error(e); fail('Could not reach the agent. Is bot.py running?'); }
+    if (pc === conn) await conn.setRemoteDescription(await res.json());
+  } catch (e) { if (S === call) { console.error(e); fail('Could not reach the agent. Is bot.py running?'); } }
 }
 
 // ask the bot to end the call: it saves the recording and answers "ended" with the call's id
@@ -615,7 +634,9 @@ addEventListener('pagehide', () => sendToBot({ type: 'hangup' }));
 let inputMode = 'mic';
 const effects = {
   mic: ['Mic only', 'Use number keys during a live call to change the audio Tyto, the agent and the recording receive. Press 0 to clear.'],
-  voices: ['Voices', 'Adds two voices. Pause for a few seconds, then speak over them to test interruptions.'],
+  voices: ['Voices', WHY.interfering_speech + ' Pause for ten seconds, then speak.'],
+  noise: ['Noise', WHY.noise + ' Pause briefly, then speak over the fan.'],
+  reverb: ['Reverb', WHY.speaker_reverb + ' Speak in full sentences and listen back.'],
   crowd: ['Crowd', 'Adds a crowd. Pause until risk reaches 0.40, then give a detail. Press 0 before confirming.'],
   dropouts: ['Dropouts', 'Cuts gaps into your voice. Speak continuously for about ten seconds, then press 0 and repeat.'],
   quiet: ['Quiet', 'Turns your mic down. Speak in full sentences for at least ten seconds, then press 0.'],
@@ -641,12 +662,18 @@ addEventListener('keydown', (e) => {
   if (!S.live || S.sample || $('v-live').hidden || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
   if (e.target.matches('input, select, textarea, [contenteditable]')) return;
   const button = inputButtons[e.key];
-  if (/^[0-4]$/.test(e.key) && button) selectInput(button.dataset.mode);
+  if (/^[0-6]$/.test(e.key) && button) selectInput(button.dataset.mode);
 });
 
-function syncSettings() { $('set-nudge').value = settings.nudge_threshold; $('set-nudge-v').textContent = (+settings.nudge_threshold).toFixed(2); $('set-acts').checked = !!settings.tyto_acts; }
+function syncSettings() {
+  for (const key of ['set-nudge', 'k-risk']) {
+    $(key).value = settings.nudge_threshold;
+    $(key + '-v').textContent = (+settings.nudge_threshold).toFixed(2);
+  }
+  $('set-acts').checked = $('k-acts').checked = settings.tyto_acts;
+}
 function saveSettings() { localStorage.setItem('tyto-demo-settings', JSON.stringify(settings)); sendToBot({ type: 'settings', ...settings }); syncSettings(); }
-$('set-nudge').oninput = (e) => { settings.nudge_threshold = +e.target.value; saveSettings(); };
+$('set-nudge').oninput = $('k-risk').oninput = (e) => { settings.nudge_threshold = +e.target.value; saveSettings(); };
 $('set-acts').onchange = $('k-acts').onchange = (e) => {
   settings.tyto_acts = e.target.checked; saveSettings(); syncKnobs();
   if (!S.sample) { clearTimeout(S.heroTimer); S.modes = []; renderForce(); restHero(); }
@@ -675,25 +702,82 @@ const KNOB = { min_words: (v) => (v ? v + ' words' : 'any speech'), eot_threshol
   vad_threshold: (v) => (+v).toFixed(2), vad_start: (v) => (+v).toFixed(2) + ' s', vad_stop: (v) => (+v).toFixed(2) + ' s',
   quiet_cap: (v) => (+v ? (+v).toFixed(2) + ' s' : 'off') };
 const PICK = ['llm', 'barge_from', 'end_from'], SOURCE = { flux: 'Flux', ms: 'VAD Multi Speaker', vf: 'VAD Voice Focus' };
-let tuning = { min_words: 0, eot_threshold: 0.7, eot_timeout_ms: 5000, speed: 1, clean: false, llm: '',
-  vad_threshold: 0.7, vad_start: 0.2, vad_stop: 0.3, barge_from: 'flux', end_from: 'flux', quiet_cap: 1.5 }, tunedBy = {}, controls = null;
-function syncKnobs() {
-  for (const k in KNOB) { $('k-' + k).value = tuning[k]; $('k-' + k + '-v').textContent = KNOB[k](tuning[k]); }
-  $('k-clean').checked = !!tuning.clean; $('k-acts').checked = !!settings.tyto_acts;
-  PICK.forEach((k) => { if (tuning[k]) $('k-' + k).value = tuning[k]; }); $('dev').style.setProperty('--thr', tuning.vad_threshold * 100 + '%');
-  for (const k in tuning) { const by = $('k-' + k + '-by'); if (by) by.textContent = tunedBy[k] === 'tyto' ? 'Tyto' : ''; }
-  const real = channelOpen();
-  // a knob is live during a call, if this call's agent has it; the agent itself is picked between calls
-  document.querySelectorAll('#dev input, #dev select').forEach((i) => { const k = i.id.slice(2);
-    i.disabled = k === 'agent' ? real || !!timers.length : k === 'acts' ? false : !real || (!!controls && !controls.includes(k)); });
-  $('k-agent').value = settings.agent;
-  $('dev-note').textContent = !real ? 'Start a call to move these. The sample call only shows what Tyto sets.'
-    : S.agent === 'live' ? 'Total: your voice stops (VAD Voice Focus) to the model\u2019s first sound. One model, so there is no split.'
-    : 'LLM, TTS: time to first byte. Total: your voice stops (VAD Voice Focus) to the agent\u2019s first sound.';
+// User choices survive separate calls in this tab. Tyto's temporary changes
+// and scripted messages never overwrite the user's starting values.
+const manual = { cascade: {}, live: {} };
+let presets = {}, tuning = {}, tunedBy = {}, controls = null;
+function prepareKnobs() {
+  const preset = presets[settings.agent];
+  tuning = { ...preset?.defaults, ...manual[settings.agent] };
+  controls = preset?.controls || null;
+  tunedBy = {};
+  const llm = preset?.llms.find(([id]) => id === tuning.llm);
+  renderStack((preset?.stack || []).map(row => row[0] === 'LLM' && llm ? ['LLM', llm.join(', ')] : row));
+  renderLlms(preset?.llms || []);
+  renderSources(preset?.sources || []);
+  syncKnobs();
 }
+function syncKnobs() {
+  const agent = S.agent || settings.agent, modelOwnsTurns = agent === 'live', sample = !!S.sample;
+  const connecting = S.connecting && !S.live;
+  for (const k in KNOB) {
+    if (tuning[k] == null) continue;
+    $('k-' + k).value = tuning[k]; $('k-' + k + '-v').textContent = KNOB[k](tuning[k]);
+  }
+  PICK.forEach((k) => { if (tuning[k]) $('k-' + k).value = tuning[k]; });
+  $('dev').style.setProperty('--thr', (tuning.vad_threshold ?? 0.7) * 100 + '%');
+  for (const k of [...Object.keys(KNOB), ...PICK]) {
+    const el = $('k-' + k), by = $('k-' + k + '-by');
+    if (by) by.textContent = tunedBy[k] === 'tyto' ? 'Tyto' : '';
+    const supported = sample ? k in tuning : controls?.includes(k);
+    const source = k === 'min_words' ? tuning.barge_from : k === 'quiet_cap' ? tuning.end_from : null;
+    const inactive = source && source !== 'flux';
+    const label = el.closest('label');
+    label.hidden = !supported;
+    el.disabled = sample || connecting || !supported || !!inactive;
+    label.title = inactive ? 'Choose Flux for ' + (k === 'min_words' ? 'barge-in' : 'end of turn') + ' in the VAD tab.' : '';
+    if (inactive) $('k-' + k + '-v').textContent = 'Flux only';
+  }
+  $('k-agent').value = sample ? 'cascade' : settings.agent;
+  $('agent-label').textContent = S.live && !sample ? 'Agent for the next call' : 'Agent';
+  $('k-agent').disabled = sample || connecting;
+  for (const key of ['set-acts', 'set-nudge', 'k-acts', 'k-risk']) $(key).disabled = sample;
+  $('dev-status').textContent = sample ? 'Scripted sample. Start a live call to try your settings.'
+    : connecting ? 'Connecting…' : S.live ? 'On this call · ' + (modelOwnsTurns ? 'Speech to speech' : 'Cascaded')
+    : controls ? 'Changes apply from the next call in this tab.' : 'Connect to the demo server to load tuning options.';
+  $('agent-note').textContent = modelOwnsTurns
+    ? 'The model sets its own timing and voice. Choose Cascaded in Stack to control interruptions and speed.'
+    : settings.tyto_acts ? 'Tyto can adjust timing and speed as the audio changes.' : 'The agent keeps your manual settings.';
+  $('agent-note').hidden = sample;
+  $('dev-reset').hidden = sample || connecting || !presets[agent] || !Object.keys(manual[agent]).length;
+  $('dev-latency').hidden = !S.live;
+  $('dev-note').textContent = modelOwnsTurns ? 'Total time from your last word to the first sound of the reply.'
+    : 'LLM and TTS show time to first byte. Total runs from your last word to the first sound of the reply.';
+}
+function adjust(k, value) {
+  if (S.sample || !controls?.includes(k)) return;
+  const agent = S.agent || settings.agent;
+  manual[agent][k] = value;
+  if (channelOpen()) sendToBot({ type: 'tune', [k]: value });
+  else prepareKnobs();
+}
+$('dev-reset').onclick = () => {
+  const agent = S.agent || settings.agent, defaults = presets[agent].defaults;
+  const changes = Object.fromEntries(Object.keys(manual[agent]).map(k => [k, defaults[k]]));
+  manual[agent] = {};
+  if (channelOpen()) sendToBot({ type: 'tune', ...changes });
+  else prepareKnobs();
+};
 function onTuning(m) {
   (m.changed || []).forEach((k) => { tunedBy[k] = m.by; }); if (m.by === 'start') tunedBy = {};
-  for (const k in tuning) if (k in m) tuning[k] = m[k];
+  for (const k of [...Object.keys(KNOB), ...PICK]) if (k in m) tuning[k] = m[k];
+  if (m.by === 'you' && m.changed?.length) {
+    const mode = { min_words: 'barge_in', barge_from: 'barge_in', end_from: 'turn_end',
+      eot_threshold: 'wait', eot_timeout_ms: 'wait', speed: 'brief' };
+    const before = S.modes.length;
+    S.modes = S.modes.filter(d => !m.changed.some(k => mode[k] === d.key));
+    if (before !== S.modes.length) { renderForce(); restHero(); }
+  }
   syncKnobs(); renderRule();
 }
 function renderStack(rows) {
@@ -723,18 +807,21 @@ function renderLat() {
 }
 for (const k in KNOB) {
   $('k-' + k).oninput = (e) => { $('k-' + k + '-v').textContent = KNOB[k](+e.target.value); };
-  $('k-' + k).onchange = (e) => sendToBot({ type: 'tune', [k]: +e.target.value });      // on release: a change reconnects the service
+  $('k-' + k).onchange = (e) => adjust(k, +e.target.value);      // on release: a change reconnects the service
 }
-$('k-clean').onchange = (e) => sendToBot({ type: 'tune', clean: e.target.checked });
-PICK.forEach((k) => { $('k-' + k).onchange = (e) => sendToBot({ type: 'tune', [k]: e.target.value }); });
+PICK.forEach((k) => { $('k-' + k).onchange = (e) => adjust(k, e.target.value); });
 $('dev-tabs').onclick = (e) => { const pane = e.target.dataset.pane; if (!pane) return;
   document.querySelectorAll('#dev-tabs button').forEach((b) => b.classList.toggle('on', b === e.target));
   document.querySelectorAll('#dev > [data-pane]').forEach((el) => { el.hidden = el.dataset.pane !== pane; }); };
-$('k-agent').onchange = (e) => { settings.agent = e.target.value; saveSettings(); };
+$('k-agent').onchange = (e) => {
+  settings.agent = e.target.value;
+  saveSettings();
+  if (!S.live) prepareKnobs();
+};
 function showDev(on) { $('dev').hidden = !on; document.body.classList.toggle('dev', on); localStorage.setItem('tyto-demo-dev', on ? '1' : ''); if (on) { setDrawer(false); syncKnobs(); } }
 addEventListener('keydown', (e) => { const t = e.target, typing = t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type === 'text'));
   if ((e.key === 'd' || e.key === 'D') && !e.metaKey && !e.ctrlKey && !e.altKey && !typing) showDev($('dev').hidden); });
-if (new URLSearchParams(location.search).has('dev') || localStorage.getItem('tyto-demo-dev')) showDev(true);
+
 
 // ---------------------------------------------------------------------------
 // 6. Sample call: the film's call, replayed as bot messages. No mic, no keys
@@ -753,8 +840,9 @@ function scenario() {
   const voice = (t0, t1, held) => { at(t0, { type: 'floor', who: 'user', ev: held ? 'held' : 'start' });
     for (let v = t0 + 0.25; v < t1; v += 0.3) at(v, { type: 'floor', who: 'user', ev: 'words' }); at(t1, { type: 'floor', who: 'user', ev: 'stop' }); };
   voice(3.6, 4.2); voice(5.4, 6.0); voice(7.3, 7.9); voice(14.9, 15.6, true); voice(17.6, 18.4, true);
-  at(0, { type: 'status', state: 'live', label: 'Sample' }); at(0, { type: 'config', backend: 'scripted replay' });
-  at(0, { type: 'tuning', min_words: 0, eot_threshold: 0.7, eot_timeout_ms: 5000, speed: 1, clean: false, by: 'start', changed: [] });
+  at(0, { type: 'status', state: 'live', label: 'Sample' });
+  at(0, { type: 'config', backend: 'scripted replay', stack: [['Call', 'Scripted sample']], llms: [], sources: Object.entries(SOURCE) });
+  at(0, { type: 'tuning', barge_from: 'flux', end_from: 'flux', min_words: 0, eot_threshold: 0.7, eot_timeout_ms: 5000, speed: 1, by: 'start', changed: [] });
   say('user', 0.3, 2.5, 'Hi, I would like to update the card on my account.');
   say('agent', 2.8, 4.4, 'Sure, I can help with that.', 3.7); at(3.7, { type: 'barge_in', outcome: 'interrupted' });
   say('agent', 4.6, 6.2, 'To do that, I will need a few details.', 5.5); at(5.5, { type: 'barge_in', outcome: 'interrupted' });
@@ -776,16 +864,14 @@ function scenario() {
     sm = sm ? Object.fromEntries(Object.keys(raw).map((k) => [k, sm[k] + (k === 'risk_score' ? 0.2 : 0.3) * (raw[k] - sm[k])])) : raw;
     at(t, { type: 'scores', scores: { ...sm } });
     // the same decisions the bot's policy makes on these scores (other voices have to last, as in the bot)
-    const KN = { clean: (on) => ({ clean: on }), barge_in: (on) => ({ min_words: on ? 4 : 0 }), wait: (on) => ({ eot_threshold: on ? 0.85 : 0.7, eot_timeout_ms: on ? 8000 : 5000 }), brief: (on) => ({ speed: on ? 0.9 : 1 }),
+    const KN = { barge_in: (on) => ({ min_words: on ? 4 : 0 }), wait: (on) => ({ eot_threshold: on ? 0.85 : 0.7, eot_timeout_ms: on ? 8000 : 5000 }), brief: (on) => ({ speed: on ? 0.9 : 1 }),
       turn_end: (on) => ({ end_from: on ? 'vf' : 'flux' }) };
     const dec = (key, title, why, on) => { at(t + .05, { type: 'decision', key, title, why, on }); const k = KN[key](on); at(t + .05, { type: 'tuning', ...k, by: 'tyto', changed: Object.keys(k) }); };
     if (!busy && t >= 8 && sm.interfering_speech >= NOISY_TRIP) { busy = true; const v = 'Other voices around you (' + sm.interfering_speech.toFixed(2) + ')';
-      fast = true; dec('turn_end', 'End your turn on your voice', v + ': your turn ends when you stop, not when they do.', true);
-      dec('clean', 'Clean your audio', v + ': speech-to-text now hears your voice only.', true);
-      dec('barge_in', 'Ignore background speech', v + ': a few words behind you no longer stop the agent.', true);
+      fast = true; dec('turn_end', 'Listen for your pause', 'Other voices can keep a turn open. The agent waits for your voice to pause.', true);
+      dec('barge_in', 'Wait for four words', v + '. A short burst of speech will no longer interrupt the agent.', true);
       at(t + .05, { type: 'floor', who: 'user', ev: 'rule', words: 4 }); }
     if (busy && sm.interfering_speech < 0.30) { busy = false; if (fast) { fast = false; dec('turn_end', 'Normal end of turn', 'The room is quiet again.', false); }
-      dec('clean', 'Back to your raw audio', 'The room is quiet again.', false);
       dec('barge_in', 'Any speech interrupts again', 'The room is quiet again.', false); at(t + .05, { type: 'floor', who: 'user', ev: 'rule', words: 0 }); }
     if (!lossy && sm.packet_loss >= 0.45) { lossy = true; if (fast) { fast = false; dec('turn_end', 'Normal end of turn', 'The line is dropping out: a gap is not the end of your turn.', false); } const v = 'The line is dropping out (' + sm.packet_loss.toFixed(2) + ')';
       dec('brief', 'Speak slower and shorter', v + ': less is lost when a word goes missing.', true);
@@ -800,6 +886,8 @@ function playSample(from = 0) {
   hangUp(); stopSample(); resetLive();
   if (!$('v-live').hidden) start(); else show('live', start);
   function start() {
+    // Keep the scripted agent independent of the next real call's selection.
+    tuning = {}; tunedBy = {}; controls = null;
     const ev = scenario(); clock0 = performance.now(); clockOff = from * 1000; setCallUi('live');
     ev.filter((e) => e.t <= from).forEach((e) => { S.replayT = e.t; handle(e.msg); }); S.replayT = null;
     S.startedAt = 0;
@@ -810,4 +898,9 @@ $('b-sample').onclick = () => playSample(0);
 
 window.handle = handle; window.playSample = playSample; window.openDetail = openDetail; window.show = show;
 resetLive(); syncSettings(); setCallUi('idle');
+if (new URLSearchParams(location.search).has('dev') || localStorage.getItem('tyto-demo-dev')) showDev(true);
+fetch('/api/controls').then(r => r.json()).then(data => {
+  presets = data;
+  if (!S.live && !S.connecting) prepareKnobs();
+}).catch(() => {}); // The scripted sample also works without a server.
 const q = new URLSearchParams(location.search); if (q.has('t')) playSample(+q.get('t'));

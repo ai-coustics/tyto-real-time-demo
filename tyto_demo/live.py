@@ -1,18 +1,12 @@
-"""The speech-to-speech agent: one model that listens and speaks at the same time.
+"""The speech-to-speech agent listens and speaks at the same time.
 
-``CleanLiveLLM`` is OpenAI's live model (``gpt-live-1.1``) with ai-coustics Quail
-Voice Focus in front of it. The model owns the conversation: it decides when the
-caller is done, when to answer and when to stop talking. There is no transcriber,
-no turn detector and no barge-in gate for Tyto to move, so what is left is:
+OpenAI's live model (``gpt-live-1.1``) receives the same incoming audio as Tyto.
+It decides when the caller is done, when to answer and when to stop talking.
+Tyto can influence the conversation through three actions.
 
-    clean      Quail on the audio the model hears: the room never reaches it
     tell       a note appended to the model's instructions mid-call
     speak      a line the model says aloud, in its own words
     the tool   update_card runs here, so the policy can still hold it
-
-The enhancement happens inside the service, on the bytes on their way to OpenAI.
-The frames in the pipeline stay raw, so Tyto keeps scoring the real microphone
-and the recording keeps what the caller's room sounded like.
 
 The model reports what it heard as timed transcript fragments, a little after the
 audio. ``on_caller`` passes them on with how long ago each one was spoken, so the
@@ -27,16 +21,12 @@ Relies on private names of Pipecat 1.16.0's ``OpenAILiveLLMService``.
 
 from __future__ import annotations
 
-from loguru import logger
-
-from pipecat.audio.filters.aic_filter import AICFilter
-from pipecat.frames.frames import CancelFrame, EndFrame, FilterEnableFrame, InputAudioRawFrame, StartFrame
+from pipecat.frames.frames import InputAudioRawFrame
 from pipecat.services.openai.live import events
 from pipecat.services.openai.live.llm import OpenAILiveLLMService
 from pipecat.services.openai.responses.llm import OpenAIResponsesLLMService
 
 from .brain import Decision
-from .clean import QUAIL_MODEL
 
 LIVE_MODEL = "gpt-live-1.1"
 LIVE_VOICE = "marin"
@@ -66,45 +56,18 @@ def trust_note(decision: Decision) -> str:
     return TRUST_NOTES["repeat" if decision.key == "repeat" else "confirm"]
 
 
-class CleanLiveLLM(OpenAILiveLLMService):
-    def __init__(self, *, license_key: str, tools_instruction: str, model_id: str = QUAIL_MODEL, **kwargs):
+class DemoLiveLLM(OpenAILiveLLMService):
+    def __init__(self, *, tools_instruction: str, **kwargs):
         super().__init__(
             delegation=OpenAILiveLLMService.ResponsesDelegation(
                 settings=OpenAIResponsesLLMService.Settings(model=TOOLS_MODEL, system_instruction=tools_instruction),
             ),
             **kwargs,
         )
-        self._enhancer = AICFilter(license_key=license_key, model_id=model_id)
-        self.cleaning = False
         # Audio sent on this session, in ms: the timeline the transcript fragments are on.
         self._heard_ms = 0.0
         self._fragment: events.TranscriptDeltaEvent | None = None
         self._register_event_handler("on_caller", sync=True)
-
-    async def start(self, frame: StartFrame):
-        await super().start(frame)
-        try:
-            await self._enhancer.start(frame.audio_in_sample_rate)
-            await self._apply()
-        except Exception as e:  # the call goes on with raw audio
-            logger.error(f"{self}: enhancement is off for this call: {e}")
-
-    async def stop(self, frame: EndFrame):
-        await super().stop(frame)
-        await self._enhancer.stop()
-
-    async def cancel(self, frame: CancelFrame):
-        await super().cancel(frame)
-        await self._enhancer.stop()
-
-    async def set_cleaning(self, on: bool) -> None:
-        """Enhance from now on, or pass the microphone through again."""
-        self.cleaning = on
-        await self._apply()
-
-    async def _apply(self) -> None:
-        # The model keeps running in bypass, so switching it in mid-call is seamless.
-        await self._enhancer.process_frame(FilterEnableFrame(enable=self.cleaning))
 
     async def tell(self, text: str) -> None:
         """Add a note to the model's instructions. It follows it from its next reply."""
@@ -119,14 +82,9 @@ class CleanLiveLLM(OpenAILiveLLMService):
     # -- the audio the model hears ------------------------------------------------ #
 
     async def _send_user_audio(self, frame: InputAudioRawFrame):
-        if not self._session_started:
-            return await super()._send_user_audio(frame)
-        audio = await self._enhancer.filter(frame.audio)
-        if not audio:  # the enhancer is still filling a block
-            return
-        self._heard_ms += len(audio) / (2 * frame.num_channels * frame.sample_rate) * 1000
-        heard = InputAudioRawFrame(audio=audio, sample_rate=frame.sample_rate, num_channels=frame.num_channels)
-        await super()._send_user_audio(heard)
+        if self._session_started:
+            self._heard_ms += frame.num_frames * 1000 / frame.sample_rate
+        await super()._send_user_audio(frame)
 
     async def _handle_evt_session_started(self, evt: events.SessionStartedEvent):
         self._heard_ms = 0.0
